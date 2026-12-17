@@ -1,0 +1,119 @@
+-- lowering.asdl -- AST schema for the dbt-lower (.lower) DSL.
+
+module Lowering
+{
+  -- Byte offset range [start, end) in a .lower source file.
+  span = (int start, int end)
+
+  spec = (identifier name,
+          string grammar_path,
+          identifier asdl_module,
+          string asdl_path,
+          decl* decls,
+          span span)
+
+  decl = ExternFn(identifier name, param* params, type_ref ret)
+       | ExternRule(bool is_entry, bool is_default,
+                    identifier name, identifier ctx_param,
+                    param* params, type_ref ret)
+       | UnwrapRule(bool is_entry, bool is_default,
+                    identifier* rules, type_ref ret)
+       | Rule(bool is_entry, bool is_default,
+              identifier name, param* params,
+              type_ref ret, rule_body body)
+       attributes (span span)
+
+  param = (identifier name, type_ref ty, span span)
+
+  rule_body = Inline(ebnf_elem* pattern, expr body)
+            | Arms(rule_arm* arms)
+            | TokenMap(token_map_arm* arms)
+            attributes (span span)
+
+  rule_arm = (identifier? alt_label, ebnf_elem* pattern, expr body, span span)
+
+  token_map_arm = (token_pat* tokens, expr body, span span)
+
+  token_pat = NamedToken(identifier name)
+            | AnyToken
+            | BindAnyToken(identifier name)
+            attributes (span span)
+
+  type_ref = NamedType(identifier name)
+           | CstType(identifier rule_name)
+           | QuantType(type_ref inner, quantifier quant)
+           | ResultType(type_ref inner)
+           | TupleType(type_ref* elems)
+           attributes (span span)
+
+  quantifier = One | Optional | ZeroOrMore | OneOrMore
+
+  bind_kind = Single | List | At
+
+  ebnf_elem = (identifier? binding,
+               bind_kind? bind_kind,
+               ebnf_atom atom,
+               quantifier quant,
+               span span)
+
+  ebnf_atom = EbnfIdent(identifier name)
+            | EbnfWildcard
+            | EbnfRest
+            | EbnfNegate(ebnf_atom inner)
+            | EbnfGroup(ebnf_alt* alts)
+            attributes (span span)
+
+  ebnf_alt = (ebnf_elem* elems, span span)
+
+  expr = Var(identifier name)
+       | StrLit(string value)
+       | IntLit(long value)
+       | BoolLit(bool value)
+       | CurrentSpan
+       | StructLit(identifier ctor, field_init* fields)
+       | ListLit(expr* elems)
+       | TupleLit(expr* elems)
+       | Call(identifier callee, expr* args)
+       | MethodCall(expr receiver, identifier method, expr* args)
+       | LowerCall(identifier? rule_name, expr target, named_arg* args)
+       | Unsupported(expr* args)
+       | Matches(expr scrutinee, match_pat pattern)
+       | Binary(bin_op op, expr left, expr right)
+       | Unary(unary_op op, expr operand)
+       | Closure(closure_param* params, expr body)
+       | Match(expr scrutinee, match_arm* arms)
+       | If(expr cond, expr then_branch, expr else_branch)
+       | Block(let_stmt* stmts, expr tail)
+       attributes (span span)
+
+  field_init = (identifier name, expr value, bool shorthand, span span)
+
+  named_arg = (identifier name, expr value, span span)
+
+  let_stmt = (closure_param pat, expr value, span span)
+
+  closure_param = ParamIdent(identifier name)
+                | ParamWildcard
+                | ParamTuple(closure_param* elems)
+                attributes (span span)
+
+  bin_op = Concat | Or | And | Eq | NotEq
+
+  unary_op = Not
+
+  match_arm = (match_pat* patterns, expr body, span span)
+
+  match_pat = PatWildcard
+            | PatIdent(identifier name)
+            | PatBool(bool value)
+            | PatInt(long value)
+            | PatStr(string value)
+            | PatList(match_pat* elems)
+            | PatTuple(match_pat* elems)
+            | PatSome(match_pat inner)
+            | PatStruct(identifier ctor, field_pat* fields, bool has_rest)
+            | PatCstAlt(identifier? alt_label, ebnf_elem* pattern)
+            attributes (span span)
+
+  field_pat = (identifier name, match_pat? pat, span span)
+}

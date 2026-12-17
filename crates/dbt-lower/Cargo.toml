@@ -1,0 +1,20 @@
+[package]
+name = "dbt-lower"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+bumpalo.workspace = true
+dbt-antlr-runtime.workspace = true
+dbt-asdl.workspace = true
+miette.workspace = true
+thiserror.workspace = true
+
+[build-dependencies]
+dbt-antlr-codegen = { workspace = true, features = ["generator"] }
+dbt-asdl = "2.1.1"
+
+[dev-dependencies]
+insta.workspace = true

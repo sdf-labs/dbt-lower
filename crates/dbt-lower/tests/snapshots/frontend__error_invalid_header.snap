@@ -1,0 +1,21 @@
+---
+source: crates/dbt-lower/tests/frontend.rs
+expression: render_miette(err)
+---
+  × failed to parse `bad_header.lower` (2 syntax errors)
+
+Error: 
+  × syntax error: missing 'lowering' at 'module'
+   ╭─[bad_header.lower:1:1]
+ 1 │ module Wrong from "G.g4" to M in "m.asdl" {}
+   · ───┬──
+   ·    ╰── missing 'lowering' at 'module'
+   ╰────
+
+Error: 
+  × syntax error: extraneous input 'Wrong' expecting 'from'
+   ╭─[bad_header.lower:1:8]
+ 1 │ module Wrong from "G.g4" to M in "m.asdl" {}
+   ·        ──┬──
+   ·          ╰── extraneous input 'Wrong' expecting 'from'
+   ╰────

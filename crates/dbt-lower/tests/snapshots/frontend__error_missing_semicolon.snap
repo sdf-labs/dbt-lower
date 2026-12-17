@@ -1,0 +1,15 @@
+---
+source: crates/dbt-lower/tests/frontend.rs
+expression: render_miette(err)
+---
+  × failed to parse `bad.lower` (1 syntax error)
+
+Error: 
+  × syntax error: missing ';' at 'unwrap'
+   ╭─[bad.lower:3:5]
+ 2 │     extern fn helper(x: token) -> identifier
+ 3 │     unwrap rule stmt -> stmt;
+   ·     ───┬──
+   ·        ╰── missing ';' at 'unwrap'
+ 4 │ }
+   ╰────

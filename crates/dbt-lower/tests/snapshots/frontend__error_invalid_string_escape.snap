@@ -1,0 +1,15 @@
+---
+source: crates/dbt-lower/tests/frontend.rs
+expression: render_miette(err)
+---
+  × failed to parse `bad_escape.lower` (1 syntax error)
+
+Error: 
+  × invalid escape sequence `\q` in string literal
+   ╭─[bad_escape.lower:3:27]
+ 2 │     rule r -> expr {
+ 3 │         A => unsupported!("bad \q escape"),
+   ·                           ───────┬───────
+   ·                                  ╰── unknown escape `\q`
+ 4 │     }
+   ╰────

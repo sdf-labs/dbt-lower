@@ -1,0 +1,18 @@
+---
+source: crates/dbt-lower/tests/frontend.rs
+expression: render_miette(err)
+---
+  × failed to parse `bad_arm.lower` (1 syntax error)
+
+Error: 
+  × syntax error: mismatched input '}' expecting {'lowering', 'from', 'to',
+  │ 'in', 'extern', 'fn', 'rule', 'entry', 'default', 'unwrap', 'token_map',
+  │ 'lower', 'match', 'if', 'true', 'false', 'unsupported', 'matches', 'Some',
+  │ 'Result', 'span', '{', '(', '[', '|', '@', '!', STRING, INT, ID}
+   ╭─[bad_arm.lower:4:5]
+ 3 │         a=expr =>
+ 4 │     }
+   ·     ┬
+   ·     ╰── mismatched input '}' expecting {'lowering', 'from', 'to', 'in', 'extern', 'fn', 'rule', 'entry', 'default', 'unwrap', 'token_map', 'lower', 'match', 'if', 'true', 'false', 'unsupported', 'matches', 'Some', 'Result', 'span', '{', '(', '[', '|', '@', '!', STRING, INT, ID}
+ 5 │ }
+   ╰────
