@@ -81,13 +81,7 @@ use crate::parser_gen::minisqllexer::MiniSqlLexer;
 use crate::parser_gen::minisqlparser::{Drop_stmtContextAll, Drop_stmtContextAttrs, MiniSqlParser};
 
 /// Lowering error returned by `unsupported!(...)` or lexical decode errors.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct LowerError {
-    /// Human-readable error description.
-    pub message: String,
-    /// Span where lowering stopped.
-    pub span: Span,
-}
+pub type LowerError = dbt_lower_runtime::LowerError<Span>;
 
 struct WitnessCtx<'a> {
     bump: &'a Bump,
@@ -118,14 +112,12 @@ impl<'i, 'a> MiniSqlLoweringContext<'i, 'a> for WitnessCtx<'a> {
     where
         'i: 'p,
     {
-        let start = node.start().get_start_index().max(0) as i32;
-        let end = (node.stop().get_stop_index() + 1).max(start as isize) as i32;
+        let (start, end) = dbt_lower_runtime::node_byte_span(node);
         Span { start, end }
     }
 
     fn token_span(&self, tok: &CommonToken<'i>) -> Span {
-        let start = tok.get_start_index().max(0) as i32;
-        let end = (tok.get_stop_index() + 1).max(start as isize) as i32;
+        let (start, end) = dbt_lower_runtime::token_byte_span(tok);
         Span { start, end }
     }
 
@@ -133,39 +125,22 @@ impl<'i, 'a> MiniSqlLoweringContext<'i, 'a> for WitnessCtx<'a> {
     where
         'i: 'p,
     {
-        let raw = tok.get_text();
-        if let Some(inner) = raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-            Identifier::from(inner)
-        } else {
-            Identifier::from(&raw.to_ascii_lowercase())
-        }
+        dbt_lower_runtime::unquote_ident_lower_unquoted(tok.get_text())
     }
 
     fn parse_i32<'p>(&self, tok: &'p CommonToken<'i>) -> Result<i32, Self::Error>
     where
         'i: 'p,
     {
-        tok.get_text().parse::<i32>().map_err(|e| LowerError {
-            message: format!("invalid int: {e}"),
-            span: self.token_span(tok),
-        })
+        dbt_lower_runtime::parse_i32_token(tok, self.token_span(tok))
     }
 
     fn decode_str<'p>(&self, tok: &'p CommonToken<'i>) -> Result<&'a str, Self::Error>
     where
         'i: 'p,
     {
-        let raw = tok.get_text();
-        let inner = raw
-            .strip_prefix('\'')
-            .and_then(|s| s.strip_suffix('\''))
-            .ok_or_else(|| LowerError {
-                message: "malformed string literal".to_owned(),
-                span: self.token_span(tok),
-            })?;
-        Ok(self.bump.alloc_str(&inner.replace("\\'", "'")))
+        dbt_lower_runtime::decode_single_quoted_in(self.bump, tok.get_text(), self.token_span(tok))
     }
-
     fn collect_table_elems(
         &self,
         items: BVec<'a, (Option<ColumnDef>, Option<TableConstraint>)>,

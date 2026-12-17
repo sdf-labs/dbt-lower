@@ -103,6 +103,7 @@ module Lowering
   closure_param = ParamIdent(identifier name)
                 | ParamWildcard
                 | ParamTuple(closure_param* elems)
+                | ParamTyped(closure_param pat, type_ref ty)
                 attributes (span span)
 
   bin_op = Concat | Or | And | Eq | NotEq | Coalesce
@@ -121,6 +122,7 @@ module Lowering
             | PatSome(match_pat inner)
             | PatStruct(identifier ctor, field_pat* fields, bool has_rest)
             | PatCstAlt(identifier? alt_label, ebnf_elem* pattern)
+            | PatOr(match_pat* alts)
             attributes (span span)
 
   field_pat = (identifier name, match_pat? pat, span span)

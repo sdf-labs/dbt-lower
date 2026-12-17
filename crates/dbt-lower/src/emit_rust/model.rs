@@ -15,14 +15,10 @@ pub struct FileContext {
     pub parser_mod: String,
     /// Rust path to the generated `dbt-asdl` arena module.
     pub asdl_mod: String,
-    /// Generated `NodeKind` enum identifier inside `parser_mod`.
-    pub node_kind_enum: String,
     /// Whether any rule or `extern fn` is fallible.
     pub any_fallible: bool,
     /// Whether the target ASDL schema defines `span`.
     pub has_span_type: bool,
-    /// Whether any rule needs the `__bind_u64` two-pass lookahead helper.
-    pub needs_u64_helper: bool,
     /// Trait methods for `extern fn` declarations.
     pub extern_fns: Vec<TraitMethodModel>,
     /// Trait methods for `extern rule` declarations.

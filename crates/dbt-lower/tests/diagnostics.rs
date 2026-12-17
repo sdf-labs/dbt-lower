@@ -764,3 +764,123 @@ fn diag_phase4_4_unused_bindings_and_or_arm_mismatch() {
         "unexpected diag:\n{rendered}"
     );
 }
+
+#[test]
+fn diag_phase5_1_polish_positive_and_negative() {
+    let valid_src = r#"lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
+    extern fn unquote_ident(tok: token) -> identifier;
+    default rule id_ -> identifier {
+        JINJA_VAR => unsupported!("jinja"),
+        tok @ _ => unquote_ident(tok),
+    }
+    entry rule object_name(first=id_ (DOT rest+=id_)*) -> object_name = {
+        let last_from_coalesce: identifier =
+            fold_left(None, rest, |_acc, item| Some(lower(item))) ?? first;
+        let last_annotated =
+            fold_left(None, rest, |_acc: identifier?, item| Some(lower(item)));
+        let _chosen = if matches!(last_annotated, Some("a" | "b")) {
+            1
+        } else if matches!(last_annotated, Some("c" | "d")) {
+            2
+        } else {
+            3
+        };
+        let _fused = last_annotated.map(|id| [id, last_from_coalesce]) ?? [first];
+        ObjectName { path: [first] ++ rest }
+    };
+}
+"#;
+    let compiled = dbt_lower::compile_str(
+        "phase5_1_pos.lower",
+        valid_src,
+        mini_sql_dir(),
+        "crate::parser_gen",
+        "crate::ast",
+    )
+    .expect("phase 5.1 positive constructs should compile cleanly");
+    assert!(
+        !compiled.rust_code.contains("Some({ let mut __list"),
+        "expected opt.map(|x| a) ?? b to fuse without wrapping in Some(...):\n{}",
+        compiled.rust_code
+    );
+
+    let bad_nested_or = r#"lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
+    extern rule id_(c) -> identifier;
+    entry rule object_name(first=id_ (DOT rest+=id_)*) -> object_name = {
+        let opt: identifier? = Some(first);
+        let _ = match opt {
+            Some("a" | x) => x,
+            None => first,
+        };
+        ObjectName { path: [first] ++ rest }
+    };
+}
+"#;
+    let err = dbt_lower::check_str("bad_nested_or.lower", bad_nested_or, mini_sql_dir())
+        .expect_err("expected E138 on mismatched bindings in nested PatOr");
+    let rendered = render_diag(err);
+    assert!(
+        rendered.contains("dbt_lower::E138"),
+        "unexpected diag:\n{rendered}"
+    );
+
+    let non_exhaustive_nested_or = r#"lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
+    entry rule set_op -> bool {
+        UNION q=(ALL | DISTINCT)? _=(BY NAME)? => match q {
+            Some(ALL) => true,
+        },
+        EXCEPT _=ALL? => false,
+    }
+}
+"#;
+    let err = dbt_lower::check_str(
+        "non_exh_nested_or.lower",
+        non_exhaustive_nested_or,
+        mini_sql_dir(),
+    )
+    .expect_err("expected E204");
+    let rendered = render_diag(err);
+    assert!(
+        rendered.contains("dbt_lower::E204"),
+        "unexpected diag:\n{rendered}"
+    );
+
+    let exhaustive_nested_or_dead = r#"lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
+    entry rule set_op -> bool {
+        UNION q=(ALL | DISTINCT)? _=(BY NAME)? => match q {
+            Some(ALL | DISTINCT) => true,
+            Some(ALL) => false,
+            None => false,
+        },
+        EXCEPT _=ALL? => false,
+    }
+}
+"#;
+    let out = dbt_lower::check_str(
+        "nested_or_dead.lower",
+        exhaustive_nested_or_dead,
+        mini_sql_dir(),
+    )
+    .expect("exhaustive nested PatOr should succeed with dead-arm warning");
+    assert_eq!(out.warnings.len(), 1, "expected 1 dead-arm warning");
+    assert!(
+        render_diag(out.warnings.into_iter().next().unwrap()).contains("dbt_lower::W202"),
+        "expected W202 dead arm warning"
+    );
+
+    let bad_closure_ann = r#"lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
+    extern rule id_(c) -> identifier;
+    entry rule object_name(first=id_ (DOT rest+=id_)*) -> object_name = {
+        let _ = map(rest, |x: bool| x);
+        ObjectName { path: [first] ++ rest }
+    };
+}
+"#;
+    let err = dbt_lower::check_str("bad_closure_ann.lower", bad_closure_ann, mini_sql_dir())
+        .expect_err("expected E110 on mismatched closure param annotation");
+    let rendered = render_diag(err);
+    assert!(
+        rendered.contains("dbt_lower::E110"),
+        "unexpected diag:\n{rendered}"
+    );
+}

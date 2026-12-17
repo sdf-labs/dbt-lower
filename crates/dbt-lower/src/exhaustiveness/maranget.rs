@@ -30,6 +30,7 @@ pub(crate) enum Ctor {
 enum MPat {
     Wild,
     App(Ctor, Vec<MPat>),
+    Or(Vec<MPat>),
 }
 
 /// Counterexample witness reconstructed when a `match` is non-exhaustive.
@@ -237,6 +238,7 @@ fn lower_pat(pat: &TypedPat, ty: &Ty, schemas: &SchemaEnv) -> MPat {
                 sub,
             )
         }
+        TypedPat::Or(alts) => MPat::Or(alts.iter().map(|a| lower_pat(a, ty, schemas)).collect()),
     }
 }
 
@@ -313,42 +315,81 @@ fn finite_domain(ty: &Ty, schemas: &SchemaEnv) -> Option<Vec<Ctor>> {
     }
 }
 
+fn collect_head_ctors(pat: &MPat, set: &mut BTreeSet<Ctor>) {
+    match pat {
+        MPat::App(c, _) => {
+            set.insert(c.clone());
+        }
+        MPat::Or(alts) => {
+            for a in alts {
+                collect_head_ctors(a, set);
+            }
+        }
+        MPat::Wild => {}
+    }
+}
+
 fn head_ctors(matrix: &[Vec<MPat>]) -> BTreeSet<Ctor> {
     let mut set = BTreeSet::new();
     for row in matrix {
-        if let Some(MPat::App(c, _)) = row.first() {
-            set.insert(c.clone());
+        if let Some(first) = row.first() {
+            collect_head_ctors(first, &mut set);
         }
     }
     set
 }
 
+fn specialize_row(
+    first: &MPat,
+    rest: &[MPat],
+    ctor: &Ctor,
+    arity: usize,
+    out: &mut Vec<Vec<MPat>>,
+) {
+    match first {
+        MPat::App(c, args) if c == ctor => {
+            let mut next = Vec::with_capacity(arity + rest.len());
+            next.extend(args.iter().cloned());
+            next.extend(rest.iter().cloned());
+            out.push(next);
+        }
+        MPat::Wild => {
+            let mut next = Vec::with_capacity(arity + rest.len());
+            next.extend(std::iter::repeat_n(MPat::Wild, arity));
+            next.extend(rest.iter().cloned());
+            out.push(next);
+        }
+        MPat::Or(alts) => {
+            for alt in alts {
+                specialize_row(alt, rest, ctor, arity, out);
+            }
+        }
+        MPat::App(_, _) => {}
+    }
+}
+
 fn specialize_matrix(matrix: &[Vec<MPat>], ctor: &Ctor, arity: usize) -> Vec<Vec<MPat>> {
     let mut out = Vec::new();
     for row in matrix {
-        match row.first() {
-            Some(MPat::App(c, args)) if c == ctor => {
-                let mut next = Vec::with_capacity(arity + row.len() - 1);
-                next.extend(args.iter().cloned());
-                next.extend(row[1..].iter().cloned());
-                out.push(next);
-            }
-            Some(MPat::Wild) => {
-                let mut next = Vec::with_capacity(arity + row.len() - 1);
-                next.extend(std::iter::repeat_n(MPat::Wild, arity));
-                next.extend(row[1..].iter().cloned());
-                out.push(next);
-            }
-            _ => {}
+        if let Some((first, rest)) = row.split_first() {
+            specialize_row(first, rest, ctor, arity, &mut out);
         }
     }
     out
 }
 
+fn is_wild_pat(pat: &MPat) -> bool {
+    match pat {
+        MPat::Wild => true,
+        MPat::Or(alts) => alts.iter().any(is_wild_pat),
+        MPat::App(_, _) => false,
+    }
+}
+
 fn default_matrix(matrix: &[Vec<MPat>]) -> Vec<Vec<MPat>> {
     matrix
         .iter()
-        .filter(|row| matches!(row.first(), Some(MPat::Wild)))
+        .filter(|row| row.first().is_some_and(is_wild_pat))
         .map(|row| row[1..].to_vec())
         .collect()
 }
@@ -397,6 +438,12 @@ fn is_useful(matrix: &[Vec<MPat>], row: &[MPat], col_tys: &[Ty], schemas: &Schem
                 is_useful(&def_m, &row[1..], &col_tys[1..], schemas)
             }
         }
+        MPat::Or(alts) => alts.iter().any(|alt| {
+            let mut next_row = Vec::with_capacity(row.len());
+            next_row.push(alt.clone());
+            next_row.extend(row[1..].iter().cloned());
+            is_useful(matrix, &next_row, col_tys, schemas)
+        }),
     }
 }
 

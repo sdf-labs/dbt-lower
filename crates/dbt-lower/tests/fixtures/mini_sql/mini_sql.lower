@@ -45,11 +45,19 @@ lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
                 Some(GroupByAll) => true,
                 Some(GroupByExprs { .. }) | None => false,
             };
+            let _flag_nested_or = matches!(gb, Some(GroupByAll | GroupByExprs { .. }));
+            let _else_if_check = if is_group_all {
+                1
+            } else if _flag_nested_or {
+                2
+            } else {
+                3
+            };
             let gb_val: group_by? = gb.and_then(|g| Some(Some(g))).flatten();
-            let cloned_target = ObjectName {
+            let cloned_target = gb_val.map(|_| ObjectName {
                 path: cloned_target.path,
                 ..cloned_target
-            };
+            }) ?? cloned_target;
             let op_init = RenameOp {
                 target: cloned_target,
                 new_name,
@@ -197,9 +205,6 @@ lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
                 (Some(n), None) => make_ident(n),
                 (None, Some(k)) => parse_int_expr(k),
             };
-            match tag {
-                Some(t) => [item, make_ident(t)],
-                None => [item],
-            }
+            tag.map(|t| [item, make_ident(t)]) ?? [item]
         });
 }

@@ -119,7 +119,7 @@ ebnf_alt
 // ============================================================================
 
 expr
-    : PIPE closure_param (COMMA closure_param)* COMMA? PIPE body=expr   #ClosureExpr
+    : PIPE typed_closure_param (COMMA typed_closure_param)* COMMA? PIPE body=expr  #ClosureExpr
     | coalesce_expr                                                     #CoalesceExprWrap
     ;
 
@@ -161,7 +161,7 @@ postfix_op
 primary_expr
     : MATCH scrutinee=cond_expr LBRACE (match_arm (COMMA match_arm)* COMMA?)? RBRACE
       #MatchExpr
-    | IF cond=cond_expr LBRACE then_body=block_body RBRACE ELSE LBRACE else_body=block_body RBRACE
+    | if_expr
       #IfExpr
     | LOWER LPAREN target=expr RPAREN
       #ImplicitLowerExpr
@@ -193,6 +193,10 @@ primary_expr
       #CallExpr
     | name=expr_ident
       #VarExpr
+    ;
+
+if_expr
+    : IF cond=cond_expr LBRACE then_body=block_body RBRACE ELSE (else_if=if_expr | LBRACE else_body=block_body RBRACE)
     ;
 
 // Scrutinee/condition expressions disallow top-level StructLit so `match op { ... }`
@@ -268,6 +272,9 @@ field_init
     | name=ident                    #ShorthandFieldInit
     ;
 
+typed_closure_param
+    : pat=closure_param (COLON ty=type_ref)?
+    ;
 closure_param
     : UNDERSCORE                                                        #ClosureParamWildcard
     | LPAREN closure_param (COMMA closure_param)* COMMA? RPAREN         #ClosureParamTuple
@@ -279,10 +286,14 @@ closure_param
 // ============================================================================
 
 match_arm
-    : match_pat (PIPE match_pat)* FAT_ARROW body=expr
+    : match_pat_atom (PIPE match_pat_atom)* FAT_ARROW body=expr
     ;
 
 match_pat
+    : match_pat_atom (PIPE match_pat_atom)*
+    ;
+
+match_pat_atom
     : HASH alt_label=ident (LPAREN ebnf_seq? RPAREN)?                   #PatLabeledCst
     | SOME LPAREN inner=match_pat RPAREN                                #PatSome
     | ctor=ident LBRACE field_pat_list? RBRACE                          #PatStruct

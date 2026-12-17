@@ -127,3 +127,26 @@ fn error_invalid_header() {
     let err = dbt_lower::parse_str("bad_header.lower", src).expect_err("should fail");
     insta::assert_snapshot!("error_invalid_header", render_miette(err));
 }
+
+#[test]
+fn self_hosted_frontend_is_a_fixed_point() {
+    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let spec_path = manifest.join("grammars/lowering.lower");
+    let checked_in_path = manifest.join("src/frontend/lowering_lower_gen.rs");
+    let compiled = dbt_lower::Config::new(&spec_path)
+        .parser_mod("crate::frontend::parser_gen::loweringparser")
+        .asdl_mod("crate::ast::arena")
+        .compile()
+        .expect("lowering.lower should compile cleanly");
+    assert!(
+        compiled.warnings.is_empty(),
+        "expected 0 warnings compiling lowering.lower, found {}",
+        compiled.warnings.len()
+    );
+    let checked_in =
+        std::fs::read_to_string(&checked_in_path).expect("read checked-in lowering_lower_gen.rs");
+    assert_eq!(
+        compiled.rust_code, checked_in,
+        "checked-in src/frontend/lowering_lower_gen.rs drifted from grammars/lowering.lower; run crates/dbt-lower/regen_frontend.sh"
+    );
+}

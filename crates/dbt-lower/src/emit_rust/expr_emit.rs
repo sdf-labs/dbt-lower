@@ -86,7 +86,6 @@ pub(crate) struct RustEmitter<'a> {
     pub(crate) schemas: &'a SchemaEnv,
     pub(crate) projected: &'a ProjectedCst,
     pub(crate) rule_fallible: bool,
-    pub(crate) uses_u64: bool,
     counter: usize,
 }
 
@@ -102,7 +101,6 @@ impl<'a> RustEmitter<'a> {
             schemas,
             projected,
             rule_fallible,
-            uses_u64: false,
             counter: 0,
         }
     }
@@ -218,7 +216,6 @@ impl<'a> RustEmitter<'a> {
                     self.emit_single_pass_cursor(*n_leaves, table, &[slot])
                 }
                 IrCursorPlan::U64Lookahead { tables } => {
-                    self.uses_u64 = true;
                     let slot = BoundSlot {
                         name: "__child".to_owned(),
                         span: crate::ast::Span { start: 0, end: 0 },
@@ -422,10 +419,7 @@ impl<'a> RustEmitter<'a> {
             IrCursorPlan::SinglePass { n_leaves, table } => {
                 self.emit_single_pass_cursor(*n_leaves, table, slots)
             }
-            IrCursorPlan::U64Lookahead { tables } => {
-                self.uses_u64 = true;
-                self.emit_u64_cursor(tables, slots)
-            }
+            IrCursorPlan::U64Lookahead { tables } => self.emit_u64_cursor(tables, slots),
         }
     }
 
@@ -635,7 +629,7 @@ impl<'a> RustEmitter<'a> {
         let leaf_dispatch = self.emit_leaf_capture_arms(slots);
         writeln!(
             out,
-            "let __positions = __bind_u64(__children, |__ch| ({classify}).expect(\"child in alt alphabet\"), {:#x}u64, {:#x}u64, &[{follow}], &[{preds}], &[{sym_masks}]);\nfor (&__ch, __pos) in __children.iter().zip(__positions.into_iter()) {{\n    {leaf_dispatch}\n}}",
+            "let __positions = dbt_lower_runtime::bind_u64(__children, |&__ch| ({classify}).expect(\"child in alt alphabet\"), {:#x}u64, {:#x}u64, &[{follow}], &[{preds}], &[{sym_masks}]);\nfor (&__ch, __pos) in __children.iter().zip(__positions.into_iter()) {{\n    {leaf_dispatch}\n}}",
             tables.first_mask, tables.last_mask
         )
         .unwrap();
@@ -1770,6 +1764,31 @@ impl<'a> RustEmitter<'a> {
         if op == BinOp::Concat {
             return self.emit_concat(left, right, result_ty);
         }
+        if op == BinOp::Coalesce
+            && let TypedExprKind::OptionMap {
+                receiver,
+                param_pat,
+                body,
+            } = &left.kind
+        {
+            let inner_coercion = match &left.coercion {
+                Coercion::Identity => Some(&Coercion::Identity),
+                Coercion::MapOption(c) => Some(c.as_ref()),
+                _ => None,
+            };
+            if let Some(c) = inner_coercion {
+                let recv_s = self.emit_expr(receiver);
+                let raw_body_s = self.emit_expr(body);
+                let body_s = if *c == Coercion::Identity {
+                    raw_body_s
+                } else {
+                    self.apply_coercion(c, &raw_body_s, result_ty)
+                };
+                let pat_s = emit_closure_pat(param_pat);
+                let r = self.emit_expr(right);
+                return format!("match {recv_s} {{ Some({pat_s}) => {body_s}, None => {r} }}");
+            }
+        }
         let l = self.emit_expr(left);
         let r = self.emit_expr(right);
         match op {
@@ -2110,6 +2129,27 @@ impl<'a> RustEmitter<'a> {
                             }
                             out.push_str(&nested);
                         }
+                        TypedPat::Or(alts) => {
+                            for alt in alts {
+                                if let TypedPat::Tuple(pats) = alt
+                                    && pats.len() == svs.len()
+                                {
+                                    let mut nested = break_stmt.clone();
+                                    for (i, p) in pats.iter().enumerate().rev() {
+                                        let mut next = String::new();
+                                        self.emit_pat_branch(
+                                            &svs[i],
+                                            &elem_tys[i],
+                                            p,
+                                            &nested,
+                                            &mut next,
+                                        );
+                                        nested = next;
+                                    }
+                                    out.push_str(&nested);
+                                }
+                            }
+                        }
                         _ => {
                             writeln!(out, "        {{ {break_stmt} }}").unwrap();
                         }
@@ -2230,6 +2270,11 @@ impl<'a> RustEmitter<'a> {
                     elems.len()
                 )
                 .unwrap();
+            }
+            TypedPat::Or(alts) => {
+                for alt in alts {
+                    self.emit_pat_branch(scrut, ty, alt, on_match, out);
+                }
             }
             TypedPat::AsdlCtor { target, fields, .. } => {
                 let info = &self.schemas.asdl.layout.types[&target.type_name];

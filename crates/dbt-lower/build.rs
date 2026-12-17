@@ -20,7 +20,6 @@ fn main() {
     std::fs::create_dir_all(&parser_out).expect("create lowering_parser output directory");
     dbt_antlr_codegen::Config::new(&grammar_path)
         .out_dir(&parser_out)
-        .static_dfa_only(true)
         .quiet(true)
         .generate()
         .unwrap_or_else(|e| {

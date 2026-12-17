@@ -1,22 +1,34 @@
-//! `.lower` DSL frontend: generated `Lowering` parser and Stage-0 CST-to-AST visitor.
+//! `.lower` DSL frontend: generated `Lowering` parser and self-hosted `lowering.lower` pass.
 
-mod visitor;
-
+#[allow(
+    dead_code,
+    unused_imports,
+    unused_qualifications,
+    missing_debug_implementations,
+    clippy::all,
+    clippy::pedantic
+)]
+#[rustfmt::skip]
+mod lowering_lower_gen;
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use bumpalo::Bump;
 use dbt_antlr_runtime::common_token_stream::CommonTokenStream;
 use dbt_antlr_runtime::error_listener::ErrorListener;
 use dbt_antlr_runtime::errors::ANTLRError;
 use dbt_antlr_runtime::parser::Parser;
+use dbt_antlr_runtime::parser_rule_context::ParserRuleContext;
 use dbt_antlr_runtime::recognizer::Recognizer;
-use dbt_antlr_runtime::token::{TOKEN_EOF, Token};
+use dbt_antlr_runtime::token::{CommonToken, TOKEN_EOF, Token};
 use dbt_antlr_runtime::token_factory::CommonTokenFactory;
 use dbt_antlr_runtime::{Arena, InputStream};
+use dbt_asdl::Identifier;
 use miette::{NamedSource, SourceSpan};
 
+use crate::ast::Span;
 use crate::ast::owned::Spec;
 use crate::diag::{ParseError, SyntaxDiagnostic};
 
@@ -91,16 +103,145 @@ where
     }
 }
 
-pub(crate) fn exclusive_end_byte(src: &str, stop_byte: isize) -> usize {
-    if stop_byte < 0 {
-        return 0;
+use dbt_lower_runtime::exclusive_end_byte;
+
+struct LoweringCtx<'s, 'a> {
+    src: &'s str,
+    named_src: Arc<NamedSource<String>>,
+    bump: &'a Bump,
+    diagnostics: RefCell<Vec<SyntaxDiagnostic>>,
+}
+
+impl<'s, 'a> LoweringCtx<'s, 'a> {
+    fn new(src: &'s str, named_src: Arc<NamedSource<String>>, bump: &'a Bump) -> Self {
+        Self {
+            src,
+            named_src,
+            bump,
+            diagnostics: RefCell::new(Vec::new()),
+        }
     }
-    let stop = (stop_byte as usize).min(src.len());
-    if stop >= src.len() {
-        return src.len();
+
+    fn into_diagnostics(self) -> Vec<SyntaxDiagnostic> {
+        self.diagnostics.into_inner()
     }
-    let ch_len = src[stop..].chars().next().map_or(0, char::len_utf8);
-    (stop + ch_len).min(src.len())
+
+    fn push_error(&self, span: Span, message: impl Into<String>, label: impl Into<String>) {
+        let start = span.start.max(0) as usize;
+        let end = (span.end.max(0) as usize).max(start);
+        self.diagnostics.borrow_mut().push(SyntaxDiagnostic {
+            message: message.into(),
+            src: Arc::clone(&self.named_src),
+            span: SourceSpan::new(start.into(), end - start),
+            label: label.into(),
+            help: None,
+        });
+    }
+}
+
+impl<'i, 'a> lowering_lower_gen::LoweringLoweringContext<'i, 'a> for LoweringCtx<'_, 'a> {
+    fn bump(&self) -> &'a Bump {
+        self.bump
+    }
+
+    fn span_of<'p>(&self, node: &'p dyn ParserRuleContext<'i, 'p>) -> Span
+    where
+        'i: 'p,
+    {
+        let (start, end) = dbt_lower_runtime::node_byte_span_utf8(self.src, node);
+        Span { start, end }
+    }
+
+    fn token_span(&self, tok: &CommonToken<'i>) -> Span {
+        let (start, end) = dbt_lower_runtime::token_byte_span_utf8(self.src, tok);
+        Span { start, end }
+    }
+
+    fn token_ident<'p>(&self, tok: &'p CommonToken<'i>) -> Identifier
+    where
+        'i: 'p,
+    {
+        Identifier::from(tok.get_text())
+    }
+
+    fn decode_string<'p>(&self, tok: &'p CommonToken<'i>) -> &'a str
+    where
+        'i: 'p,
+    {
+        let raw = tok.get_text();
+        let span = self.token_span(tok);
+        let Some(inner) = raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+            self.push_error(span, "malformed string literal", "expected quoted string");
+            return self.bump.alloc_str(raw);
+        };
+        if !inner.contains('\\') {
+            return self.bump.alloc_str(inner);
+        }
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(ch) = chars.next() {
+            if ch != '\\' {
+                out.push(ch);
+                continue;
+            }
+            match chars.next() {
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('0') => out.push('\0'),
+                Some(other) => {
+                    self.push_error(
+                        span,
+                        format!("invalid escape sequence `\\{other}` in string literal"),
+                        format!("unknown escape `\\{other}`"),
+                    );
+                }
+                None => {
+                    self.push_error(
+                        span,
+                        "unterminated escape sequence in string literal",
+                        "trailing backslash",
+                    );
+                }
+            }
+        }
+        self.bump.alloc_str(&out)
+    }
+
+    fn parse_i64<'p>(&self, tok: &'p CommonToken<'i>) -> i64
+    where
+        'i: 'p,
+    {
+        let text = tok.get_text();
+        match text.parse::<i64>() {
+            Ok(v) => v,
+            Err(_) => {
+                self.push_error(
+                    self.token_span(tok),
+                    format!("integer literal `{text}` overflows signed 64-bit integer"),
+                    "integer out of range",
+                );
+                0
+            }
+        }
+    }
+
+    fn parse_tuple_index<'p>(&self, tok: &'p CommonToken<'i>) -> i32
+    where
+        'i: 'p,
+    {
+        let raw = self.parse_i64(tok);
+        i32::try_from(raw).unwrap_or_else(|_| {
+            self.push_error(
+                self.token_span(tok),
+                format!("tuple index `{raw}` overflows 32-bit integer"),
+                "index out of range",
+            );
+            0
+        })
+    }
 }
 
 fn byte_span_for_range(src: &str, start_byte: isize, stop_byte: isize) -> SourceSpan {
@@ -168,14 +309,15 @@ pub fn parse_str(source_name: impl Into<String>, src: &str) -> Result<Spec, Pars
             return None;
         };
 
-        let mut builder = visitor::AstBuilder::new(src, Arc::clone(&named_src));
-        let spec = builder.build_spec(spec_ctx);
-        let extra = builder.into_diagnostics();
+        let bump = Bump::new();
+        let ctx = LoweringCtx::new(src, Arc::clone(&named_src), &bump);
+        let spec_ref = lowering_lower_gen::lower_spec(&ctx, spec_ctx);
+        let extra = ctx.into_diagnostics();
         if !extra.is_empty() {
             diagnostics.borrow_mut().extend(extra);
             return None;
         }
-        Some(spec)
+        Some(spec_ref.to_owned())
     });
 
     let diags = diagnostics.take();

@@ -842,6 +842,11 @@ fn collect_typed_pat_spans(pat: &TypedPat, out: &mut Vec<(String, crate::ast::Sp
                 collect_typed_pat_spans(p, out);
             }
         }
+        TypedPat::Or(alts) => {
+            if let Some(first) = alts.first() {
+                collect_typed_pat_spans(first, out);
+            }
+        }
         _ => {}
     }
 }
@@ -930,6 +935,11 @@ fn collect_typed_pat_names(pat: &TypedPat, out: &mut HashSet<String>) {
         TypedPat::AsdlCtor { fields, .. } => {
             for (_, p) in fields {
                 collect_typed_pat_names(p, out);
+            }
+        }
+        TypedPat::Or(alts) => {
+            if let Some(first) = alts.first() {
+                collect_typed_pat_names(first, out);
             }
         }
         TypedPat::Wildcard

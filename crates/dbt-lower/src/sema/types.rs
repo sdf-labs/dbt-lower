@@ -835,6 +835,8 @@ pub enum TypedPat {
         /// Whether `..` was specified.
         has_rest: bool,
     },
+    /// Nested OR-pattern `p1 | p2 | ...`.
+    Or(Vec<TypedPat>),
     /// Error-recovery placeholder.
     Error,
 }

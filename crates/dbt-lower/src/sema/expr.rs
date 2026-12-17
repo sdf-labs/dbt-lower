@@ -383,7 +383,19 @@ impl<'a> ExprChecker<'a> {
                 plain(Ty::Never, TypedExprKind::Unsupported { args }, u.span)
             }
             Expr::Matches(m) => {
-                let scrutinee = self.check_expr(&m.scrutinee, None);
+                let mut scrutinee = self.check_expr(&m.scrutinee, None);
+                if let Ty::CstRule(rule_idx) = scrutinee.coerced_ty
+                    && let Some(target_ty) = self.find_unique_implicit_target(rule_idx)
+                    && pat_expects_lowered_value(&m.pattern, &target_ty, self.schemas)
+                {
+                    scrutinee = self.retro_coerce(scrutinee, &target_ty);
+                } else if let Ty::Option(inner) = &scrutinee.coerced_ty
+                    && let Ty::CstRule(rule_idx) = **inner
+                    && let Some(target_ty) = self.find_unique_implicit_target(rule_idx)
+                    && pat_some_expects_lowered_value(&m.pattern, &target_ty, self.schemas)
+                {
+                    scrutinee = self.retro_coerce(scrutinee, &Ty::Option(Box::new(target_ty)));
+                }
                 let mut bindings = Vec::new();
                 let pattern = check_match_pat(
                     &m.pattern,
@@ -1277,31 +1289,6 @@ impl<'a> ExprChecker<'a> {
             );
             return error_expr(call.span);
         }
-        let mut init = self.check_expr(&call.args[0], expected);
-        if expected.is_none()
-            && let Ty::CstRule(rule_idx) = init.coerced_ty
-            && let Some(target_ty) = self.find_unique_implicit_target(rule_idx)
-        {
-            init = self.coerce(init, &target_ty);
-        }
-        let iter = self.check_expr(&call.args[1], None);
-        let elem_ty = match &iter.coerced_ty {
-            Ty::List(e) => (**e).clone(),
-            Ty::Error => Ty::Error,
-            other => {
-                self.diags.error(
-                    "dbt_lower::E131",
-                    call.args[1].span_of(),
-                    format!(
-                        "`fold_left` second argument must be a list, found `{}`",
-                        other.display(&self.schemas.grammar)
-                    ),
-                    "expected list",
-                );
-                Ty::Error
-            }
-        };
-
         let Expr::Closure(closure) = &call.args[2] else {
             self.diags.error(
                 "dbt_lower::E131",
@@ -1324,20 +1311,80 @@ impl<'a> ExprChecker<'a> {
             return error_expr(call.span);
         }
 
+        let (acc_param_inner, ann_acc_ty) = match &closure.params[0] {
+            crate::ast::owned::ClosureParam::ParamTyped(pt) => (
+                pt.pat.as_ref(),
+                Some(super::resolve_type_ref(&pt.ty, self.schemas, self.diags)),
+            ),
+            other => (other, None),
+        };
+        let init_expected = ann_acc_ty.as_ref().or(expected);
+        let mut init = self.check_expr(&call.args[0], init_expected);
+        if init_expected.is_none()
+            && let Ty::CstRule(rule_idx) = init.coerced_ty
+            && let Some(target_ty) = self.find_unique_implicit_target(rule_idx)
+        {
+            init = self.coerce(init, &target_ty);
+        }
+        let mut iter = self.check_expr(&call.args[1], None);
+        let mut elem_ty = match &iter.coerced_ty {
+            Ty::List(e) => (**e).clone(),
+            Ty::Error => Ty::Error,
+            other => {
+                self.diags.error(
+                    "dbt_lower::E131",
+                    call.args[1].span_of(),
+                    format!(
+                        "`fold_left` second argument must be a list, found `{}`",
+                        other.display(&self.schemas.grammar)
+                    ),
+                    "expected list",
+                );
+                Ty::Error
+            }
+        };
+        let item_param_inner = match &closure.params[1] {
+            crate::ast::owned::ClosureParam::ParamTyped(pt) => {
+                let ann_ty = super::resolve_type_ref(&pt.ty, self.schemas, self.diags);
+                if !matches!(ann_ty, Ty::Error)
+                    && !matches!(elem_ty, Ty::Error)
+                    && ann_ty != elem_ty
+                {
+                    if self.find_coercion(&elem_ty, &ann_ty).is_some() {
+                        iter = self.retro_coerce(iter, &Ty::List(Box::new(ann_ty.clone())));
+                        elem_ty = ann_ty;
+                    } else {
+                        self.diags.error(
+                            "dbt_lower::E110",
+                            pt.span,
+                            format!(
+                                "closure parameter type annotation `{}` does not match element type `{}`",
+                                ann_ty.display(&self.schemas.grammar),
+                                elem_ty.display(&self.schemas.grammar)
+                            ),
+                            "type mismatch in closure parameter",
+                        );
+                    }
+                }
+                pt.pat.as_ref()
+            }
+            other => other,
+        };
+
         let acc_ty = init.coerced_ty.clone();
         self.push_scope();
         let mut bindings = Vec::new();
         let acc_pat = check_closure_pat(
-            &closure.params[0],
+            acc_param_inner,
             &acc_ty,
-            &self.schemas.grammar,
+            self.schemas,
             &mut bindings,
             self.diags,
         );
         let item_pat = check_closure_pat(
-            &closure.params[1],
+            item_param_inner,
             &elem_ty,
-            &self.schemas.grammar,
+            self.schemas,
             &mut bindings,
             self.diags,
         );
@@ -1380,8 +1427,8 @@ impl<'a> ExprChecker<'a> {
             );
             return error_expr(call.span);
         }
-        let iter = self.check_expr(&call.args[0], None);
-        let elem_ty = match &iter.coerced_ty {
+        let mut iter = self.check_expr(&call.args[0], None);
+        let mut elem_ty = match &iter.coerced_ty {
             Ty::List(e) => (**e).clone(),
             Ty::Error => Ty::Error,
             other => {
@@ -1425,10 +1472,37 @@ impl<'a> ExprChecker<'a> {
         };
         self.push_scope();
         let mut bindings = Vec::new();
+        let item_param_inner = match &closure.params[0] {
+            crate::ast::owned::ClosureParam::ParamTyped(pt) => {
+                let ann_ty = super::resolve_type_ref(&pt.ty, self.schemas, self.diags);
+                if !matches!(ann_ty, Ty::Error)
+                    && !matches!(elem_ty, Ty::Error)
+                    && ann_ty != elem_ty
+                {
+                    if self.find_coercion(&elem_ty, &ann_ty).is_some() {
+                        iter = self.retro_coerce(iter, &Ty::List(Box::new(ann_ty.clone())));
+                        elem_ty = ann_ty;
+                    } else {
+                        self.diags.error(
+                            "dbt_lower::E110",
+                            pt.span,
+                            format!(
+                                "closure parameter type annotation `{}` does not match element type `{}`",
+                                ann_ty.display(&self.schemas.grammar),
+                                elem_ty.display(&self.schemas.grammar)
+                            ),
+                            "type mismatch in closure parameter",
+                        );
+                    }
+                }
+                pt.pat.as_ref()
+            }
+            other => other,
+        };
         let item_pat = check_closure_pat(
-            &closure.params[0],
+            item_param_inner,
             &elem_ty,
-            &self.schemas.grammar,
+            self.schemas,
             &mut bindings,
             self.diags,
         );
@@ -1470,8 +1544,8 @@ impl<'a> ExprChecker<'a> {
             );
             return error_expr(call.span);
         }
-        let iter = self.check_expr(&call.args[0], None);
-        let elem_ty = match &iter.coerced_ty {
+        let mut iter = self.check_expr(&call.args[0], None);
+        let mut elem_ty = match &iter.coerced_ty {
             Ty::List(e) => (**e).clone(),
             Ty::Error => Ty::Error,
             other => {
@@ -1515,10 +1589,37 @@ impl<'a> ExprChecker<'a> {
         };
         self.push_scope();
         let mut bindings = Vec::new();
+        let item_param_inner = match &closure.params[0] {
+            crate::ast::owned::ClosureParam::ParamTyped(pt) => {
+                let ann_ty = super::resolve_type_ref(&pt.ty, self.schemas, self.diags);
+                if !matches!(ann_ty, Ty::Error)
+                    && !matches!(elem_ty, Ty::Error)
+                    && ann_ty != elem_ty
+                {
+                    if self.find_coercion(&elem_ty, &ann_ty).is_some() {
+                        iter = self.retro_coerce(iter, &Ty::List(Box::new(ann_ty.clone())));
+                        elem_ty = ann_ty;
+                    } else {
+                        self.diags.error(
+                            "dbt_lower::E110",
+                            pt.span,
+                            format!(
+                                "closure parameter type annotation `{}` does not match element type `{}`",
+                                ann_ty.display(&self.schemas.grammar),
+                                elem_ty.display(&self.schemas.grammar)
+                            ),
+                            "type mismatch in closure parameter",
+                        );
+                    }
+                }
+                pt.pat.as_ref()
+            }
+            other => other,
+        };
         let item_pat = check_closure_pat(
-            &closure.params[0],
+            item_param_inner,
             &elem_ty,
-            &self.schemas.grammar,
+            self.schemas,
             &mut bindings,
             self.diags,
         );
@@ -1852,10 +1953,34 @@ impl<'a> ExprChecker<'a> {
             );
             return error_expr(mc.span);
         }
-        if matches!(
-            closure.params[0],
-            crate::ast::owned::ClosureParam::ParamTuple(_)
-        ) && let Ty::CstRule(rule_idx) = *inner
+        let param_inner = match &closure.params[0] {
+            crate::ast::owned::ClosureParam::ParamTyped(pt) => {
+                let ann_ty = super::resolve_type_ref(&pt.ty, self.schemas, self.diags);
+                if !matches!(ann_ty, Ty::Error) && !matches!(*inner, Ty::Error) && ann_ty != *inner
+                {
+                    if self.find_coercion(&inner, &ann_ty).is_some() {
+                        receiver =
+                            self.retro_coerce(receiver, &Ty::Option(Box::new(ann_ty.clone())));
+                        *inner = ann_ty;
+                    } else {
+                        self.diags.error(
+                            "dbt_lower::E110",
+                            pt.span,
+                            format!(
+                                "closure parameter type annotation `{}` does not match optional inner type `{}`",
+                                ann_ty.display(&self.schemas.grammar),
+                                inner.display(&self.schemas.grammar)
+                            ),
+                            "type mismatch in closure parameter",
+                        );
+                    }
+                }
+                pt.pat.as_ref()
+            }
+            other => other,
+        };
+        if matches!(param_inner, crate::ast::owned::ClosureParam::ParamTuple(_))
+            && let Ty::CstRule(rule_idx) = *inner
             && let Some(target_ty) = self.find_unique_implicit_target(rule_idx)
             && matches!(target_ty, Ty::Tuple(_))
         {
@@ -1868,13 +1993,8 @@ impl<'a> ExprChecker<'a> {
         };
         self.push_scope();
         let mut bindings = Vec::new();
-        let param_pat = check_closure_pat(
-            &closure.params[0],
-            &inner,
-            &self.schemas.grammar,
-            &mut bindings,
-            self.diags,
-        );
+        let param_pat =
+            check_closure_pat(param_inner, &inner, self.schemas, &mut bindings, self.diags);
         for (name, ty, _) in bindings {
             self.bind(name, ty);
         }
@@ -1944,10 +2064,34 @@ impl<'a> ExprChecker<'a> {
             );
             return error_expr(mc.span);
         }
-        if matches!(
-            closure.params[0],
-            crate::ast::owned::ClosureParam::ParamTuple(_)
-        ) && let Ty::CstRule(rule_idx) = *inner
+        let param_inner = match &closure.params[0] {
+            crate::ast::owned::ClosureParam::ParamTyped(pt) => {
+                let ann_ty = super::resolve_type_ref(&pt.ty, self.schemas, self.diags);
+                if !matches!(ann_ty, Ty::Error) && !matches!(*inner, Ty::Error) && ann_ty != *inner
+                {
+                    if self.find_coercion(&inner, &ann_ty).is_some() {
+                        receiver =
+                            self.retro_coerce(receiver, &Ty::Option(Box::new(ann_ty.clone())));
+                        *inner = ann_ty;
+                    } else {
+                        self.diags.error(
+                            "dbt_lower::E110",
+                            pt.span,
+                            format!(
+                                "closure parameter type annotation `{}` does not match optional inner type `{}`",
+                                ann_ty.display(&self.schemas.grammar),
+                                inner.display(&self.schemas.grammar)
+                            ),
+                            "type mismatch in closure parameter",
+                        );
+                    }
+                }
+                pt.pat.as_ref()
+            }
+            other => other,
+        };
+        if matches!(param_inner, crate::ast::owned::ClosureParam::ParamTuple(_))
+            && let Ty::CstRule(rule_idx) = *inner
             && let Some(target_ty) = self.find_unique_implicit_target(rule_idx)
             && matches!(target_ty, Ty::Tuple(_))
         {
@@ -1960,13 +2104,8 @@ impl<'a> ExprChecker<'a> {
         };
         self.push_scope();
         let mut bindings = Vec::new();
-        let param_pat = check_closure_pat(
-            &closure.params[0],
-            &inner,
-            &self.schemas.grammar,
-            &mut bindings,
-            self.diags,
-        );
+        let param_pat =
+            check_closure_pat(param_inner, &inner, self.schemas, &mut bindings, self.diags);
         for (name, ty, _) in bindings {
             self.bind(name, ty);
         }
@@ -2400,7 +2539,13 @@ impl<'a> ExprChecker<'a> {
         bin: &crate::ast::owned::expr::Binary,
         expected: Option<&Ty>,
     ) -> TypedExpr {
-        let mut left = self.check_expr(&bin.left, None);
+        let left_expected = match expected {
+            Some(exp) if !matches!(exp, Ty::Option(_)) && !exp.contains_any_never() => {
+                Some(Ty::Option(Box::new(exp.clone())))
+            }
+            _ => None,
+        };
+        let mut left = self.infer_or_check_raw(&bin.left, left_expected.as_ref());
         let mut inner = match &left.coerced_ty {
             Ty::Option(t) => (**t).clone(),
             Ty::Error => return error_expr(bin.span),
@@ -2905,7 +3050,7 @@ impl<'a> ExprChecker<'a> {
             let pat = check_closure_pat(
                 &s.pat,
                 &val.coerced_ty,
-                &self.schemas.grammar,
+                self.schemas,
                 &mut bindings,
                 self.diags,
             );
@@ -3582,6 +3727,10 @@ fn pat_expects_lowered_value(pat: &MatchPat, target_ty: &Ty, schemas: &SchemaEnv
                 false
             }
         }
+        MatchPat::PatOr(or) => or
+            .alts
+            .iter()
+            .any(|p| pat_expects_lowered_value(p, target_ty, schemas)),
         MatchPat::PatWildcard(_) | MatchPat::PatCstAlt(_) => false,
     }
 }
@@ -3604,14 +3753,23 @@ fn arms_expect_lowered_value(arms: &[MatchArm], target_ty: &Ty, schemas: &Schema
 fn some_arms_expect_lowered_value(arms: &[MatchArm], target_ty: &Ty, schemas: &SchemaEnv) -> bool {
     for arm in arms {
         for pat in &arm.patterns {
-            if let MatchPat::PatSome(s) = pat
-                && pat_expects_lowered_value(&s.inner, target_ty, schemas)
-            {
+            if pat_some_expects_lowered_value(pat, target_ty, schemas) {
                 return true;
             }
         }
     }
     false
+}
+
+fn pat_some_expects_lowered_value(pat: &MatchPat, target_ty: &Ty, schemas: &SchemaEnv) -> bool {
+    match pat {
+        MatchPat::PatSome(s) => pat_expects_lowered_value(&s.inner, target_ty, schemas),
+        MatchPat::PatOr(or) => or
+            .alts
+            .iter()
+            .any(|p| pat_some_expects_lowered_value(p, target_ty, schemas)),
+        _ => false,
+    }
 }
 
 fn tuple_col_arms_expect_lowered_value(
@@ -3629,9 +3787,7 @@ fn tuple_col_arms_expect_lowered_value(
             {
                 let sub = &t.elems[col_idx];
                 if is_option {
-                    if let MatchPat::PatSome(s) = sub
-                        && pat_expects_lowered_value(&s.inner, target_ty, schemas)
-                    {
+                    if pat_some_expects_lowered_value(sub, target_ty, schemas) {
                         return true;
                     }
                 } else if pat_expects_lowered_value(sub, target_ty, schemas) {

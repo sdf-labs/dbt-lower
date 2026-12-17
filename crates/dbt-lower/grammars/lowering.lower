@@ -1,0 +1,452 @@
+lowering Lowering from "Lowering.g4" to Lowering in "../schema/lowering.asdl" {
+
+    extern fn token_ident(tok: token) -> identifier;
+    extern fn decode_string(tok: token) -> string;
+    extern fn parse_i64(tok: token) -> long;
+    extern fn parse_tuple_index(tok: token) -> int;
+
+    fn collect_rule_mods(mods: bool*) -> (bool, bool) =
+        fold_left((false, false), mods, |(is_entry, is_default), is_e| (
+            is_entry || is_e,
+            is_default || !is_e,
+        ));
+
+    fn mk_bin(op: bin_op, left: expr, right: expr) -> expr =
+        Binary {
+            span: Span { start: left.span.start, end: right.span.end },
+            op,
+            left,
+            right,
+        };
+
+    fn quant_of(tok: token) -> quantifier = match tok {
+        QUEST => Optional,
+        STAR => ZeroOrMore,
+        PLUS => OneOrMore,
+        _ => One,
+    };
+
+    // =========================================================================
+    // Top-level spec and declarations
+    // =========================================================================
+
+    entry rule spec(
+        LOWERING name=ident FROM grammar_path=STRING TO asdl_module=ident IN asdl_path=STRING
+        LBRACE decls=decl* RBRACE EOF
+    ) -> spec = Spec {
+        name,
+        grammar_path: decode_string(grammar_path),
+        asdl_module,
+        asdl_path: decode_string(asdl_path),
+        decls,
+    };
+
+    rule decl -> decl {
+        #ExternFnDecl(EXTERN FN name=ident LPAREN pl=param_list? RPAREN ARROW ret=type_ref SEMI) =>
+            ExternFn { name, params: pl ?? [], ret },
+        #LocalFnDecl(FN name=ident LPAREN pl=param_list? RPAREN ARROW ret=type_ref EQ body=expr SEMI) =>
+            LocalFn { name, params: pl ?? [], ret, body },
+        #ExternRuleDecl(
+            mods=rule_mod* EXTERN RULE name=ident
+            LPAREN ctx_param=ident (COMMA params+=param)* _=COMMA? RPAREN
+            ARROW ret=type_ref SEMI
+        ) => {
+            let (is_entry, is_default) = collect_rule_mods(mods);
+            ExternRule { is_entry, is_default, name, ctx_param, params, ret }
+        },
+        #UnwrapRuleDecl(mods=rule_mod* UNWRAP RULE target=unwrap_target ARROW ret=type_ref SEMI) => {
+            let (is_entry, is_default) = collect_rule_mods(mods);
+            UnwrapRule { is_entry, is_default, rules: target, ret }
+        },
+        #RuleDecl(mods=rule_mod* RULE target=unwrap_target rp=rule_params? tail=rule_tail) => {
+            let (is_entry, is_default) = collect_rule_mods(mods);
+            let (ret, body) = lower(tail);
+            match lower(target) {
+                [name] => Rule { is_entry, is_default, name, params: rp ?? [], ret, body },
+                names => RuleGroup { is_entry, is_default, names, params: rp ?? [], ret, body },
+            }
+        },
+    }
+
+    rule rule_mod -> bool {
+        #ModEntry(ENTRY) => true,
+        #ModDefault(DEFAULT) => false,
+    }
+
+    rule unwrap_target -> identifier* {
+        #UnwrapSingle(name=ident) => [name],
+        #UnwrapGroup(LPAREN first=ident (PIPE rest+=ident)* RPAREN) => [first] ++ rest,
+    }
+
+    rule rule_params(LPAREN first=param (COMMA rest+=param)* _=COMMA? RPAREN) -> param* =
+        [first] ++ rest;
+
+    rule param_list(first=param (COMMA rest+=param)* _=COMMA?) -> param* =
+        [first] ++ rest;
+
+    rule param(name=ident COLON ty=type_ref) -> param =
+        Param { name, ty };
+
+    rule rule_tail -> (type_ref, rule_body) {
+        #InlineRuleTail(LPAREN pat=ebnf_seq? RPAREN ARROW ret=type_ref EQ body=expr SEMI) =>
+            (ret, Inline { pattern: pat ?? [], body }),
+        #ArmsRuleTail(
+            ARROW ret=type_ref LBRACE (first=rule_arm (COMMA rest+=rule_arm)* _=COMMA?)? RBRACE
+        ) => (
+            ret,
+            Arms { arms: first.map(|f| [f] ++ rest) ?? [] },
+        ),
+        #TokenMapRuleTail(
+            ARROW ret=type_ref EQ TOKEN_MAP
+            LBRACE (first=token_map_arm (COMMA rest+=token_map_arm)* _=COMMA?)? RBRACE SEMI
+        ) => (
+            ret,
+            TokenMap { arms: first.map(|f| [f] ++ rest) ?? [] },
+        ),
+        #BareInlineRuleTail(ARROW ret=type_ref EQ body=expr SEMI) =>
+            (ret, Inline { pattern: [], body }),
+    }
+
+    rule rule_arm(first=rule_arm_pat (PIPE rest+=rule_arm_pat)* FAT_ARROW body=expr) -> rule_arm = {
+        let head = lower(first);
+        RuleArm {
+            alt_label: head.alt_label,
+            pattern: head.pattern,
+            extra_patterns: rest,
+            body,
+        }
+    };
+
+    rule rule_arm_pat -> rule_arm_alt {
+        #LabeledRuleArmPat(HASH alt_label=ident (LPAREN pat=ebnf_seq? RPAREN)?) =>
+            RuleArmAlt { alt_label: Some(alt_label), pattern: pat ?? [] },
+        #UnlabeledRuleArmPat(pat=ebnf_seq) =>
+            RuleArmAlt { pattern: pat },
+    }
+
+    rule token_map_arm(first=token_pat (PIPE rest+=token_pat)* FAT_ARROW body=expr) -> token_map_arm =
+        TokenMapArm { tokens: [first] ++ rest, body };
+
+    rule token_pat -> token_pat {
+        #BindAnyTokenPat(name=ident AT UNDERSCORE) => BindAnyToken { name },
+        #AnyTokenPat(UNDERSCORE) => AnyToken {},
+        #NamedTokenPat(name=ident) => NamedToken { name },
+    }
+
+    // =========================================================================
+    // Type references
+    // =========================================================================
+
+    rule type_ref(atom=type_atom q=(QUEST | STAR | PLUS)?) -> type_ref =
+        q.map(|tok| QuantType { inner: atom, quant: quant_of(tok) }) ?? lower(atom);
+
+    rule type_atom -> type_ref {
+        #ResultTypeAtom(RESULT LT inner=type_ref GT) => ResultType { inner },
+        #CstTypeAtom(AT rule_name=ident) => CstType { rule_name },
+        #TupleTypeAtom(LPAREN (first=type_ref (COMMA rest+=type_ref)* trailing=COMMA?)? RPAREN) =>
+            match first {
+                None => TupleType { elems: [] },
+                Some(f) => if rest.is_empty() && trailing.is_none() {
+                    lower(f)
+                } else {
+                    TupleType { elems: [f] ++ rest }
+                },
+            },
+        #NamedTypeAtom(name=ident) => NamedType { name },
+    }
+
+    // =========================================================================
+    // EBNF patterns
+    // =========================================================================
+
+    rule ebnf_seq(elems=ebnf_elem+) -> ebnf_elem* = elems;
+
+    rule ebnf_elem(
+        ((b_id=ident | b_disc=UNDERSCORE) op=(EQ | PLUS_EQ | AT))?
+        atom=ebnf_atom
+        q=(QUEST | STAR | PLUS)?
+    ) -> ebnf_elem = EbnfElem {
+        binding: match (b_id, b_disc) {
+            (Some(i), _) => Some(lower(i)),
+            (None, Some(d)) => Some(token_ident(d)),
+            (None, None) => None,
+        },
+        bind_kind: op.map(|tok| match tok {
+            EQ => Single,
+            PLUS_EQ => List,
+            AT => At,
+        }),
+        atom,
+        quant: q.map(|tok| quant_of(tok)) ?? One,
+    };
+
+    rule ebnf_atom -> ebnf_atom {
+        #EbnfNegateAtom(TILDE inner=ebnf_atom) => EbnfNegate { inner },
+        #EbnfGroupAtom(LPAREN (first=ebnf_alt (PIPE rest+=ebnf_alt)*)? RPAREN) =>
+            EbnfGroup { alts: first.map(|f| [f] ++ rest) ?? [] },
+        #EbnfWildcardAtom(UNDERSCORE) => EbnfWildcard {},
+        #EbnfRestAtom(DOT_DOT) => EbnfRest {},
+        #EbnfIdentAtom(name=ident) => EbnfIdent { name },
+    }
+
+    rule ebnf_alt(elems=ebnf_elem*) -> ebnf_alt = EbnfAlt { elems };
+
+    // =========================================================================
+    // Expressions
+    // =========================================================================
+
+    rule expr -> expr {
+        #ClosureExpr(PIPE first=typed_closure_param (COMMA rest+=typed_closure_param)* _=COMMA? PIPE body=expr) =>
+            Closure { params: [first] ++ rest, body },
+        #CoalesceExprWrap(e=coalesce_expr) => e,
+    }
+
+    rule coalesce_expr(left=or_expr (QUEST_QUEST right=coalesce_expr)?) -> expr =
+        right.map(|r| mk_bin(Coalesce, left, r)) ?? lower(left);
+
+    rule or_expr(first=and_expr (OR_OR rest+=and_expr)*) -> expr =
+        fold_left(first, rest, |acc, rhs| mk_bin(Or, acc, rhs));
+
+    rule and_expr(first=eq_expr (AND_AND rest+=eq_expr)*) -> expr =
+        fold_left(first, rest, |acc, rhs| mk_bin(And, acc, rhs));
+
+    rule eq_expr(first=concat_expr rest+=(op=(EQ_EQ | BANG_EQ) rhs=concat_expr)*) -> expr =
+        fold_left(first, rest, |acc, (op, rhs)| mk_bin(
+            match op { EQ_EQ => Eq, BANG_EQ => NotEq },
+            acc,
+            rhs,
+        ));
+
+    rule concat_expr(first=unary_expr (PLUS_PLUS rest+=unary_expr)*) -> expr =
+        fold_left(first, rest, |acc, rhs| mk_bin(Concat, acc, rhs));
+
+    rule unary_expr -> expr {
+        #NotExpr(BANG operand=unary_expr) => Unary { op: Not, operand },
+        #PostfixExprWrap(e=postfix_expr) => e,
+    }
+
+    rule postfix_expr(base=primary_expr ops=postfix_op*) -> expr =
+        fold_left(base, ops, |acc, op| lower postfix_op(op, recv = acc));
+
+    rule postfix_op(recv: expr) -> expr {
+        #MethodCallOp(DOT method=ident LPAREN args=arg_list? RPAREN) => MethodCall {
+            span: Span { start: recv.span.start, end: @span.end },
+            receiver: recv,
+            method,
+            args: args ?? [],
+        },
+        #FieldAccessOp(DOT field=ident) => FieldAccess {
+            span: Span { start: recv.span.start, end: @span.end },
+            receiver: recv,
+            field,
+        },
+        #TupleIndexOp(DOT idx=INT) => TupleIndex {
+            span: Span { start: recv.span.start, end: @span.end },
+            receiver: recv,
+            index: parse_tuple_index(idx),
+        },
+    }
+
+    rule primary_expr -> expr {
+        #MatchExpr(MATCH scrutinee=cond_expr LBRACE (first=match_arm (COMMA rest+=match_arm)* _=COMMA?)? RBRACE) =>
+            Match { scrutinee, arms: first.map(|f| [f] ++ rest) ?? [] },
+        #IfExpr(e=if_expr) => e,
+        #ImplicitLowerExpr(LOWER LPAREN target=expr RPAREN) =>
+            LowerCall { target },
+        #ExplicitLowerExpr(LOWER rule_name=ident LPAREN target=expr (COMMA args+=named_arg)* _=COMMA? RPAREN) =>
+            LowerCall { rule_name: Some(rule_name), target, args },
+        #UnsupportedExpr(UNSUPPORTED BANG LPAREN args=arg_list? RPAREN) =>
+            Unsupported { args: args ?? [] },
+        #MatchesExpr(MATCHES BANG LPAREN scrutinee=expr COMMA pat=match_pat RPAREN) =>
+            Matches { scrutinee, pattern: pat },
+        #CurrentSpanExpr(AT SPAN_KW) => CurrentSpan {},
+        #TrueExpr(TRUE) => BoolLit { value: true },
+        #FalseExpr(FALSE) => BoolLit { value: false },
+        #IntExpr(tok=INT) => IntLit { value: parse_i64(tok) },
+        #StrExpr(tok=STRING) => StrLit { value: decode_string(tok) },
+        #ListExpr(LBRACKET args=arg_list? RBRACKET) => ListLit { elems: args ?? [] },
+        #ParenOrTupleExpr(LPAREN (first=expr (COMMA rest+=expr)* trailing=COMMA?)? RPAREN) =>
+            match first {
+                None => TupleLit { elems: [] },
+                Some(f) => if rest.is_empty() && trailing.is_none() {
+                    lower(f)
+                } else {
+                    TupleLit { elems: [f] ++ rest }
+                },
+            },
+        #BlockExpr(LBRACE body=block_body RBRACE) => body,
+        #StructLitExpr(ctor=expr_ident LBRACE fl=field_init_list? RBRACE) => {
+            let (fields, base) = fl ?? ([], None);
+            StructLit { ctor, fields, base }
+        },
+        #CallExpr(callee=expr_ident LPAREN args=arg_list? RPAREN) =>
+            Call { callee, args: args ?? [] },
+        #VarExpr(name=expr_ident) => Var { name },
+    }
+
+    rule if_expr(
+        IF cond=cond_expr LBRACE then_branch=block_body RBRACE
+        ELSE (else_branch=if_expr | LBRACE else_branch=block_body RBRACE)
+    ) -> expr = If { cond, then_branch, else_branch };
+
+    rule cond_expr(left=cond_or_expr (QUEST_QUEST right=cond_expr)?) -> expr =
+        right.map(|r| mk_bin(Coalesce, left, r)) ?? lower(left);
+
+    rule cond_or_expr(first=cond_and_expr (OR_OR rest+=cond_and_expr)*) -> expr =
+        fold_left(first, rest, |acc, rhs| mk_bin(Or, acc, rhs));
+
+    rule cond_and_expr(first=cond_eq_expr (AND_AND rest+=cond_eq_expr)*) -> expr =
+        fold_left(first, rest, |acc, rhs| mk_bin(And, acc, rhs));
+
+    rule cond_eq_expr(first=cond_concat_expr rest+=(op=(EQ_EQ | BANG_EQ) rhs=cond_concat_expr)*) -> expr =
+        fold_left(first, rest, |acc, (op, rhs)| mk_bin(
+            match op { EQ_EQ => Eq, BANG_EQ => NotEq },
+            acc,
+            rhs,
+        ));
+
+    rule cond_concat_expr(first=cond_unary_expr (PLUS_PLUS rest+=cond_unary_expr)*) -> expr =
+        fold_left(first, rest, |acc, rhs| mk_bin(Concat, acc, rhs));
+
+    rule cond_unary_expr -> expr {
+        #CondNotExpr(BANG operand=cond_unary_expr) => Unary { op: Not, operand },
+        #CondPostfixWrap(e=cond_postfix_expr) => e,
+    }
+
+    rule cond_postfix_expr(base=cond_primary_expr ops=postfix_op*) -> expr =
+        fold_left(base, ops, |acc, op| lower postfix_op(op, recv = acc));
+
+    rule cond_primary_expr -> expr {
+        #CondImplicitLower(LOWER LPAREN target=expr RPAREN) =>
+            LowerCall { target },
+        #CondExplicitLower(LOWER rule_name=ident LPAREN target=expr (COMMA args+=named_arg)* _=COMMA? RPAREN) =>
+            LowerCall { rule_name: Some(rule_name), target, args },
+        #CondUnsupported(UNSUPPORTED BANG LPAREN args=arg_list? RPAREN) =>
+            Unsupported { args: args ?? [] },
+        #CondMatches(MATCHES BANG LPAREN scrutinee=expr COMMA pat=match_pat RPAREN) =>
+            Matches { scrutinee, pattern: pat },
+        #CondCurrentSpan(AT SPAN_KW) => CurrentSpan {},
+        #CondTrue(TRUE) => BoolLit { value: true },
+        #CondFalse(FALSE) => BoolLit { value: false },
+        #CondInt(tok=INT) => IntLit { value: parse_i64(tok) },
+        #CondStr(tok=STRING) => StrLit { value: decode_string(tok) },
+        #CondList(LBRACKET args=arg_list? RBRACKET) => ListLit { elems: args ?? [] },
+        #CondParenOrTuple(LPAREN (first=expr (COMMA rest+=expr)* trailing=COMMA?)? RPAREN) =>
+            match first {
+                None => TupleLit { elems: [] },
+                Some(f) => if rest.is_empty() && trailing.is_none() {
+                    lower(f)
+                } else {
+                    TupleLit { elems: [f] ++ rest }
+                },
+            },
+        #CondCall(callee=expr_ident LPAREN args=arg_list? RPAREN) =>
+            Call { callee, args: args ?? [] },
+        #CondVar(name=expr_ident) => Var { name },
+    }
+
+    rule block_body(stmts=let_stmt* tail=expr) -> expr =
+        if stmts.is_empty() {
+            lower(tail)
+        } else {
+            Block { stmts, tail }
+        };
+
+    rule let_stmt(LET pat=closure_param (COLON ty=type_ref)? EQ value=expr SEMI) -> let_stmt =
+        LetStmt { pat, ty, value };
+
+    rule arg_list(first=expr (COMMA rest+=expr)* _=COMMA?) -> expr* =
+        [first] ++ rest;
+
+    rule named_arg(name=ident EQ value=expr) -> named_arg =
+        NamedArg { name, value };
+
+    rule field_init_list -> (field_init*, expr?) {
+        #FieldInitOnlyBase(DOT_DOT rest_base=expr _=COMMA?) => ([], Some(rest_base)),
+        #FieldInitEntries(first=field_init (COMMA rest+=field_init)* (COMMA DOT_DOT rest_base=expr)? _=COMMA?) =>
+            ([first] ++ rest, rest_base),
+    }
+
+    rule field_init -> field_init {
+        #ExplicitFieldInit(name=ident COLON value=expr) =>
+            FieldInit { name, value, shorthand: false },
+        #ShorthandFieldInit(name=ident) => {
+            let n = lower(name);
+            FieldInit { name: n, value: Var { name: n }, shorthand: true }
+        },
+    }
+
+    rule typed_closure_param(pat=closure_param (COLON ty=type_ref)?) -> closure_param =
+        ty.map(|t| ParamTyped { pat, ty: t }) ?? lower(pat);
+
+    rule closure_param -> closure_param {
+        #ClosureParamWildcard(UNDERSCORE) => ParamWildcard {},
+        #ClosureParamTuple(LPAREN first=closure_param (COMMA rest+=closure_param)* _=COMMA? RPAREN) =>
+            ParamTuple { elems: [first] ++ rest },
+        #ClosureParamIdent(name=ident) => ParamIdent { name },
+    }
+
+    // =========================================================================
+    // Match arms and patterns
+    // =========================================================================
+
+    rule match_arm(first=match_pat_atom (PIPE rest+=match_pat_atom)* FAT_ARROW body=expr) -> match_arm =
+        MatchArm { patterns: [first] ++ rest, body };
+
+    rule match_pat(first=match_pat_atom (PIPE rest+=match_pat_atom)*) -> match_pat =
+        if rest.is_empty() {
+            lower(first)
+        } else {
+            PatOr { alts: [first] ++ rest }
+        };
+
+    rule match_pat_atom -> match_pat {
+        #PatLabeledCst(HASH alt_label=ident (LPAREN pat=ebnf_seq? RPAREN)?) =>
+            PatCstAlt { alt_label: Some(alt_label), pattern: pat ?? [] },
+        #PatSome(SOME LPAREN inner=match_pat RPAREN) => PatSome { inner },
+        #PatStruct(ctor=ident LBRACE fl=field_pat_list? RBRACE) => {
+            let (fields, has_rest) = fl ?? ([], false);
+            PatStruct { ctor, fields, has_rest }
+        },
+        #PatList(LBRACKET (first=match_pat (COMMA rest+=match_pat)* _=COMMA?)? RBRACKET) =>
+            PatList { elems: first.map(|f| [f] ++ rest) ?? [] },
+        #PatTuple(LPAREN first=match_pat COMMA (second=match_pat (COMMA rest+=match_pat)* _=COMMA?)? RPAREN) =>
+            PatTuple { elems: second.map(|s| [first, s] ++ rest) ?? [first] },
+        #PatTrue(TRUE) => PatBool { value: true },
+        #PatFalse(FALSE) => PatBool { value: false },
+        #PatInt(tok=INT) => PatInt { value: parse_i64(tok) },
+        #PatStr(tok=STRING) => PatStr { value: decode_string(tok) },
+        #PatEbnfOrAtom(seq=ebnf_seq) => match lower(seq) {
+            [EbnfElem { binding: None, quant: One, atom: EbnfWildcard { .. }, .. }] =>
+                PatWildcard {},
+            [EbnfElem { binding: None, quant: One, atom: EbnfIdent { name, .. }, .. }] =>
+                PatIdent { name },
+            elems => PatCstAlt { pattern: elems },
+        },
+    }
+
+    rule field_pat_list -> (field_pat*, bool) {
+        #FieldPatOnlyRest(DOT_DOT) => ([], true),
+        #FieldPatEntries(first=field_pat (COMMA rest+=field_pat)* dot=(COMMA DOT_DOT)? _=COMMA?) =>
+            ([first] ++ rest, dot.is_some()),
+    }
+
+    rule field_pat -> field_pat {
+        #ExplicitFieldPat(name=ident COLON pat=match_pat) => FieldPat { name, pat: Some(pat) },
+        #ShorthandFieldPat(name=ident) => FieldPat { name },
+    }
+
+    // =========================================================================
+    // Contextual identifiers
+    // =========================================================================
+
+    rule ident -> identifier {
+        id=expr_ident => id,
+        tok=MATCH | tok=LOWER | tok=LET | tok=IF | tok=ELSE | tok=TRUE | tok=FALSE =>
+            token_ident(tok),
+    }
+
+    default rule expr_ident -> identifier {
+        tok @ _ => token_ident(tok),
+    }
+}

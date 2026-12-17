@@ -8,7 +8,7 @@ use dbt_asdl::schema::Field;
 use crate::ast::Span;
 use crate::ast::owned::{ClosureParam, MatchPat};
 use crate::diag::DiagCollector;
-use crate::schemas::{AsdlSchema, GrammarSchema, SchemaEnv};
+use crate::schemas::{AsdlSchema, SchemaEnv};
 
 use super::types::{BuiltinTy, Ty, TypedClosurePat, TypedPat};
 
@@ -179,7 +179,78 @@ pub(crate) fn check_match_pat(
             );
             TypedPat::Error
         }
+        MatchPat::PatOr(or_pat) => check_or_pat(or_pat, scrutinee_ty, schemas, bindings, diags),
     }
+}
+
+fn check_or_pat(
+    or_pat: &crate::ast::owned::match_pat::PatOr,
+    scrutinee_ty: &Ty,
+    schemas: &SchemaEnv,
+    bindings: &mut Vec<(String, Ty, Span)>,
+    diags: &mut DiagCollector,
+) -> TypedPat {
+    let mut typed_alts = Vec::with_capacity(or_pat.alts.len());
+    let mut expected_bindings: Option<Vec<(String, Ty, Span)>> = None;
+    for alt in &or_pat.alts {
+        let mut alt_bindings = Vec::new();
+        let tp = check_match_pat(alt, scrutinee_ty, schemas, &mut alt_bindings, diags);
+        if let Some(prev) = &expected_bindings {
+            let prev_map: HashMap<&str, &Ty> =
+                prev.iter().map(|(n, ty, _)| (n.as_str(), ty)).collect();
+            let cur_map: HashMap<&str, &Ty> = alt_bindings
+                .iter()
+                .map(|(n, ty, _)| (n.as_str(), ty))
+                .collect();
+            let prev_names: HashSet<&str> = prev_map.keys().copied().collect();
+            let cur_names: HashSet<&str> = cur_map.keys().copied().collect();
+            if prev_names != cur_names {
+                diags.error(
+                    "dbt_lower::E138",
+                    or_pat.span,
+                    "alternatives in an OR-pattern must bind the exact same variable names",
+                    "mismatched bindings across `|`",
+                );
+            } else {
+                for (name, prev_ty) in &prev_map {
+                    let cur_ty = cur_map[name];
+                    if *prev_ty != cur_ty
+                        && !matches!(prev_ty, Ty::Error)
+                        && !matches!(cur_ty, Ty::Error)
+                    {
+                        diags.error(
+                            "dbt_lower::E138",
+                            or_pat.span,
+                            format!(
+                                "binding `{name}` has mismatched types across OR-pattern alternatives: `{}` vs `{}`",
+                                prev_ty.display(&schemas.grammar),
+                                cur_ty.display(&schemas.grammar),
+                            ),
+                            format!("incompatible types for `{name}` across `|`"),
+                        );
+                    }
+                }
+            }
+        } else {
+            expected_bindings = Some(alt_bindings);
+        }
+        typed_alts.push(tp);
+    }
+    if let Some(alt_bindings) = expected_bindings {
+        for (name, ty, span) in alt_bindings {
+            if bindings.iter().any(|(n, _, _)| n == &name) {
+                diags.error(
+                    "dbt_lower::E120",
+                    span,
+                    format!("identifier `{name}` is bound more than once in the same pattern"),
+                    "duplicate binding in pattern",
+                );
+            } else {
+                bindings.push((name, ty, span));
+            }
+        }
+    }
+    TypedPat::Or(typed_alts)
 }
 
 /// 5-way contextual `PatIdent` resolution:
@@ -412,7 +483,7 @@ fn check_struct_pat(
 pub(crate) fn check_closure_pat(
     pat: &ClosureParam,
     ty: &Ty,
-    grammar: &GrammarSchema,
+    schemas: &SchemaEnv,
     bindings: &mut Vec<(String, Ty, Span)>,
     diags: &mut DiagCollector,
 ) -> TypedClosurePat {
@@ -438,7 +509,7 @@ pub(crate) fn check_closure_pat(
                     .elems
                     .iter()
                     .zip(elem_tys.iter())
-                    .map(|(p, ety)| check_closure_pat(p, ety, grammar, bindings, diags))
+                    .map(|(p, ety)| check_closure_pat(p, ety, schemas, bindings, diags))
                     .collect();
                 TypedClosurePat::Tuple(elems)
             }
@@ -449,7 +520,7 @@ pub(crate) fn check_closure_pat(
                     tup.span,
                     format!(
                         "cannot destructure `{}` into a {}-tuple",
-                        ty.display(grammar),
+                        ty.display(&schemas.grammar),
                         tup.elems.len()
                     ),
                     "tuple destructuring mismatch",
@@ -457,6 +528,27 @@ pub(crate) fn check_closure_pat(
                 TypedClosurePat::Wildcard
             }
         },
+        ClosureParam::ParamTyped(pt) => {
+            let ann_ty = super::resolve_type_ref(&pt.ty, schemas, diags);
+            let inner_ty = if matches!(ann_ty, Ty::Error) || matches!(ty, Ty::Error) {
+                ty
+            } else if ann_ty != *ty {
+                diags.error(
+                    "dbt_lower::E110",
+                    pt.span,
+                    format!(
+                        "closure parameter type annotation `{}` does not match expected type `{}`",
+                        ann_ty.display(&schemas.grammar),
+                        ty.display(&schemas.grammar)
+                    ),
+                    "type mismatch in closure parameter",
+                );
+                &ann_ty
+            } else {
+                &ann_ty
+            };
+            check_closure_pat(&pt.pat, inner_ty, schemas, bindings, diags)
+        }
     }
 }
 

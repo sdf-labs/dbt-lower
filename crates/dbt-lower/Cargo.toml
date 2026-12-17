@@ -10,6 +10,7 @@ bumpalo.workspace = true
 dbt-antlr-codegen = { workspace = true, features = ["inspect"] }
 dbt-antlr-runtime.workspace = true
 dbt-asdl.workspace = true
+dbt-lower-runtime = { path = "../dbt-lower-runtime" }
 miette.workspace = true
 minijinja.workspace = true
 serde.workspace = true

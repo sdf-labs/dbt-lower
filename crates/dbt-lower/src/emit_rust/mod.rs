@@ -60,7 +60,6 @@ pub fn emit_rust(
 
     let mut extern_rules = Vec::new();
     let mut rule_fns = Vec::with_capacity(ir.rules.len());
-    let mut needs_u64_helper = false;
     let mut local_fns = Vec::with_capacity(ir.local_fns.len());
     for lf in ir.local_fns {
         let extra_params = if lf.params.is_empty() {
@@ -82,7 +81,6 @@ pub fn emit_rust(
         };
         let mut emitter = RustEmitter::new(ir, schemas, projected, lf.fallible);
         let expr = emitter.emit_expr(&lf.body);
-        needs_u64_helper |= emitter.uses_u64;
         let body = if lf.fallible {
             format!("    Ok({expr})\n")
         } else {
@@ -157,24 +155,19 @@ pub fn emit_rust(
             }
             IrRuleBody::TokenMap { arms } => {
                 let mut emitter = RustEmitter::new(ir, schemas, projected, rule.fallible);
-                let code = emitter.emit_token_map(arms);
-                needs_u64_helper |= emitter.uses_u64;
-                code
+                emitter.emit_token_map(arms)
             }
             IrRuleBody::Unwrap {
                 dispatch,
                 delegations,
             } => {
                 let mut emitter = RustEmitter::new(ir, schemas, projected, rule.fallible);
-                let code = emitter.emit_unwrap(rule.grammar_rule_index, dispatch, delegations);
-                needs_u64_helper |= emitter.uses_u64;
-                code
+                emitter.emit_unwrap(rule.grammar_rule_index, dispatch, delegations)
             }
             IrRuleBody::Arms { dispatch, arms } => {
                 let mut emitter = RustEmitter::new(ir, schemas, projected, rule.fallible);
                 let expr =
                     emitter.emit_cst_arms_expr("__node", rule.grammar_rule_index, dispatch, arms);
-                needs_u64_helper |= emitter.uses_u64;
                 if rule.fallible {
                     format!("    Ok({expr})\n")
                 } else {
@@ -199,10 +192,8 @@ pub fn emit_rust(
         trait_name: format!("{}LoweringContext", ir.spec_name),
         parser_mod: options.parser_mod.clone(),
         asdl_mod: options.asdl_mod.clone(),
-        node_kind_enum: schemas.grammar.node_kind_enum(),
         any_fallible: ir.any_fallible,
         has_span_type: ir.has_span_type,
-        needs_u64_helper,
         extern_fns,
         extern_rules,
         local_fns,
