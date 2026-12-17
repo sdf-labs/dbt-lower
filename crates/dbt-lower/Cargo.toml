@@ -1,16 +1,23 @@
 [package]
 name = "dbt-lower"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+authors.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Declarative tree-lowering compiler from dbt-antlr CSTs to dbt-asdl ASTs."
+readme = "../../README.md"
+keywords = ["antlr", "asdl", "ast", "codegen", "lowering"]
+categories = ["development-tools::build-utils", "parsing"]
+exclude = ["tests/", "regen_frontend.sh"]
 
 [dependencies]
 bumpalo.workspace = true
 dbt-antlr-codegen = { workspace = true, features = ["inspect"] }
 dbt-antlr-runtime.workspace = true
 dbt-asdl.workspace = true
-dbt-lower-runtime = { path = "../dbt-lower-runtime" }
+dbt-lower-runtime.workspace = true
 miette.workspace = true
 minijinja.workspace = true
 serde.workspace = true

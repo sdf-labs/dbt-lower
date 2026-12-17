@@ -10,7 +10,7 @@ publish = false
 bumpalo.workspace = true
 dbt-antlr-runtime.workspace = true
 dbt-asdl.workspace = true
-dbt-lower-runtime = { path = "../dbt-lower-runtime" }
+dbt-lower-runtime.workspace = true
 
 [build-dependencies]
 dbt-antlr-codegen = { workspace = true, features = ["generator"] }

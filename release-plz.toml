@@ -1,0 +1,20 @@
+[workspace]
+# Publish only when a release-plz PR is merged, not on every push to main.
+release_always = false
+
+[[package]]
+name = "dbt-lower-runtime"
+version_group = "dbt-lower"
+git_tag_name = "dbt-lower-runtime-v{{ version }}"
+git_release_enable = true
+
+[[package]]
+name = "dbt-lower"
+version_group = "dbt-lower"
+git_tag_name = "dbt-lower-v{{ version }}"
+git_release_enable = true
+
+[[package]]
+name = "mini-sql-witness"
+release = false
+changelog_update = false
