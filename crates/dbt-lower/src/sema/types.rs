@@ -14,6 +14,10 @@ pub struct RuleId(pub usize);
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
 pub struct ExternFnId(pub usize);
 
+/// Index of a declared local `fn` helper in [`TypedSpec::local_fns`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
+pub struct LocalFnId(pub usize);
+
 /// Built-in ASDL primitive types.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum BuiltinTy {
@@ -170,6 +174,42 @@ pub enum Coercion {
     IntCast(BuiltinTy),
 }
 
+/// Quantifier cardinality of a structured tuple-capturing EBNF group.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GroupCard {
+    /// Required single group (`(a=A b=B)`).
+    One,
+    /// Optional group (`opt=(a=A b=B)?`).
+    Optional,
+    /// Repeated group (`items+=(a=A b=B)*` or `+`).
+    List,
+}
+
+/// Disjoint-choice uninhabited-row constraints indexed by variable name.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ChoiceConstraints {
+    /// Sets of optional binding names that cannot all be `None` simultaneously.
+    pub non_all_none: Vec<Vec<String>>,
+    /// Pairs of optional binding names that cannot both be `Some` simultaneously.
+    pub mutually_exclusive: Vec<(String, String)>,
+}
+
+/// Disjoint-choice uninhabited-row constraints indexed by tuple column position.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct TupleChoiceConstraints {
+    /// Sets of tuple column indices (`Option<_>`) that cannot all be `None`.
+    pub non_all_none: Vec<Vec<usize>>,
+    /// Pairs of tuple column indices (`Option<_>`) that cannot both be `Some`.
+    pub mutually_exclusive: Vec<(usize, usize)>,
+}
+
+impl TupleChoiceConstraints {
+    /// Returns `true` when no uninhabited constraints are recorded.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.non_all_none.is_empty() && self.mutually_exclusive.is_empty()
+    }
+}
 /// How one EBNF-pattern variable captures children from Glushkov leaf hits.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SlotCapture {
@@ -214,6 +254,37 @@ pub enum SlotCapture {
         /// Glushkov leaf indices that mark the group present.
         trigger_leaves: Vec<usize>,
     },
+    /// Required heterogeneous rule choice (`x=(RuleA | RuleB)` or `(x=RuleA | x=RuleB)`),
+    /// lowered eagerly during cursor binding to a common target type.
+    SingleRuleUnion {
+        /// `(grammar_rule_index, callee_rule_id, leaves)` per rule variant.
+        entries: Vec<(usize, RuleId, Vec<usize>)>,
+    },
+    /// Optional heterogeneous rule choice.
+    OptionalRuleUnion {
+        /// `(grammar_rule_index, callee_rule_id, leaves)` per rule variant.
+        entries: Vec<(usize, RuleId, Vec<usize>)>,
+    },
+    /// Repeated heterogeneous rule choice.
+    ListRuleUnion {
+        /// `(grammar_rule_index, callee_rule_id, leaves)` per rule variant.
+        entries: Vec<(usize, RuleId, Vec<usize>)>,
+    },
+    /// Structured tuple-capturing EBNF group (`items+=(e=expr (_=AS? al=id_)?)*`, `opt=(a=A b=B)?`).
+    TupleGroup {
+        /// Outer quantifier cardinality of the group.
+        card: GroupCard,
+        /// Inclusive start leaf index of this block in the alternative's Glushkov NFA.
+        leaf_start: usize,
+        /// Exclusive end leaf index of this block in the alternative's Glushkov NFA.
+        leaf_end: usize,
+        /// Internal Glushkov follow edges per leaf (`leaf - leaf_start`) within a single iteration.
+        internal_follow: Vec<Vec<usize>>,
+        /// Per-iteration inner field slots in authored order.
+        fields: Vec<BoundSlot>,
+        /// Intra-iteration disjoint-choice constraints over tuple field indices.
+        constraints: TupleChoiceConstraints,
+    },
 }
 
 /// One local variable bound by an EBNF arm pattern.
@@ -243,6 +314,33 @@ pub struct TypedExternFn {
     /// Whether the `extern fn` returns `Result<T, Self::Error>`.
     pub fallible: bool,
     /// Declaration span.
+    pub span: Span,
+}
+
+/// Declared private `fn` helper.
+#[derive(Clone, Debug)]
+pub struct TypedLocalFn {
+    /// Unique local function ID.
+    pub id: LocalFnId,
+    /// Function name.
+    pub name: String,
+    /// Formal parameters `(name, ty)`.
+    pub params: Vec<(String, Ty)>,
+    /// Unwrapped semantic return type.
+    pub ret_ty: Ty,
+    /// Computed fallibility bit (after fixed-point propagation).
+    pub fallible: bool,
+    /// Typed body expression.
+    pub body: TypedExpr,
+    /// Direct lowering rules called by this helper.
+    pub callees: HashSet<RuleId>,
+    /// Direct local `fn` helpers called by this helper.
+    pub local_callees: HashSet<LocalFnId>,
+    /// Raw `@rule` grammar indices passed to `extern fn`.
+    pub extern_cst_leaves: HashSet<usize>,
+    /// Inline CST `match` sites recorded inside this helper.
+    pub inline_cst_matches: Vec<InlineCstMatchSite>,
+    /// Source span of the declaration.
     pub span: Span,
 }
 
@@ -352,6 +450,8 @@ pub struct TypedRule {
     pub kind: TypedRuleKind,
     /// Direct lowering rules called by this rule (for reachability & fallibility).
     pub callees: HashSet<RuleId>,
+    /// Direct local `fn` helpers called by this rule (for reachability & fallibility).
+    pub local_callees: HashSet<LocalFnId>,
     /// Raw `@rule` grammar indices passed to `extern fn` (explicit Rust boundary leaves).
     pub extern_cst_leaves: HashSet<usize>,
     /// Inline CST `match` sites recorded inside this rule (for Level-1 / Level-2 checking).
@@ -430,6 +530,24 @@ pub enum TypedExprKind {
         /// Omitted fields filled with canonical ASDL elision defaults.
         defaults: Vec<(String, DefaultFieldValue)>,
     },
+    /// ASDL product record update (`Product { field: val, ..base }`).
+    StructUpdate {
+        /// Resolved ASDL product target.
+        target: CtorTarget,
+        /// Base product expression cloned for omitted fields.
+        base: Box<TypedExpr>,
+        /// Explicitly overridden fields `(asdl_field_name, expr)`.
+        fields: Vec<(String, TypedExpr)>,
+    },
+    /// ASDL compound-sum shared-attribute update (`SumType { attr: val, ..base }`).
+    SumAttrUpdate {
+        /// ASDL compound-sum type name.
+        type_name: String,
+        /// Base sum expression matched across all variants.
+        base: Box<TypedExpr>,
+        /// Explicitly overridden shared attributes `(asdl_attr_name, expr)`.
+        fields: Vec<(String, TypedExpr)>,
+    },
     /// List literal `[e1, e2, ...]`.
     ListLit(Vec<TypedExpr>),
     /// Tuple literal `(e1, e2, ...)` or unit `()`.
@@ -467,10 +585,44 @@ pub enum TypedExprKind {
         /// Mapping body expression.
         body: Box<TypedExpr>,
     },
+    /// `flat_map(iter, |item| list_body)`.
+    FlatMapList {
+        /// Sequence expression to map and flatten over.
+        iter: Box<TypedExpr>,
+        /// Element binding pattern.
+        item_pat: TypedClosurePat,
+        /// Mapping body returning a list.
+        body: Box<TypedExpr>,
+    },
+    /// `opt.map(|x| body)`.
+    OptionMap {
+        /// Optional receiver expression.
+        receiver: Box<TypedExpr>,
+        /// Inner value binding pattern.
+        param_pat: TypedClosurePat,
+        /// Mapping body expression.
+        body: Box<TypedExpr>,
+    },
+    /// `opt.and_then(|x| opt_body)`.
+    OptionAndThen {
+        /// Optional receiver expression.
+        receiver: Box<TypedExpr>,
+        /// Inner value binding pattern.
+        param_pat: TypedClosurePat,
+        /// Mapping body returning an optional value.
+        body: Box<TypedExpr>,
+    },
     /// Call to a declared `extern fn`.
     ExternCall {
         /// Callee `extern fn` ID.
         fn_id: ExternFnId,
+        /// Evaluated arguments.
+        args: Vec<TypedExpr>,
+    },
+    /// Call to a declared private `fn` helper.
+    LocalFnCall {
+        /// Callee local `fn` ID.
+        fn_id: LocalFnId,
         /// Evaluated arguments.
         args: Vec<TypedExpr>,
     },
@@ -482,6 +634,22 @@ pub enum TypedExprKind {
         method: BuiltinMethod,
         /// Method arguments.
         args: Vec<TypedExpr>,
+    },
+    /// Read-only ASDL product field or compound-sum shared attribute access (`expr.field`).
+    FieldAccess {
+        /// Receiver ASDL expression.
+        receiver: Box<TypedExpr>,
+        /// ASDL field or shared attribute name.
+        field: String,
+        /// `true` when projecting a shared attribute from a `CompoundSum`.
+        is_compound_sum: bool,
+    },
+    /// Read-only tuple element access (`expr.0`, `expr.1`, ...).
+    TupleIndex {
+        /// Receiver tuple expression.
+        receiver: Box<TypedExpr>,
+        /// Zero-based tuple slot index.
+        index: usize,
     },
     /// Explicit or implicit call to a lowering rule.
     LowerCall {
@@ -526,6 +694,8 @@ pub enum TypedExprKind {
         scrutinee: Box<TypedExpr>,
         /// Typed value/AST arms.
         arms: Vec<TypedMatchArm>,
+        /// Uninhabited tuple rows derived from required/disjoint EBNF choices.
+        uninhabited: TupleChoiceConstraints,
     },
     /// Inline CST `@rule` `match` expression (uses child-slice automaton dispatch).
     CstMatch {
@@ -600,13 +770,15 @@ pub enum BuiltinMethod {
     Trim,
     /// `Option::unwrap_or`.
     UnwrapOr,
+    /// `Option::flatten`.
+    Flatten,
 }
 
 /// Destructuring pattern for `let` bindings and closure parameters.
 #[derive(Clone, Debug)]
 pub enum TypedClosurePat {
-    /// Named binding `(name, ty)`.
-    Ident(String, Ty),
+    /// Named binding `(name, ty, span)`.
+    Ident(String, Ty, Span),
     /// Wildcard `_`.
     Wildcard,
     /// Tuple destructuring `(p1, p2, ...)`.
@@ -635,6 +807,8 @@ pub enum TypedPat {
         name: String,
         /// Bound type.
         ty: Ty,
+        /// Source span of the binding.
+        span: Span,
     },
     /// `None` variant of `Option<T>`.
     None,
@@ -674,6 +848,8 @@ pub struct TypedSpec {
     pub asdl_module: String,
     /// Declared `extern fn` signatures.
     pub extern_fns: Vec<TypedExternFn>,
+    /// Declared private `fn` helpers.
+    pub local_fns: Vec<TypedLocalFn>,
     /// Declared lowering rules (including expanded `unwrap rule` targets).
     pub rules: Vec<TypedRule>,
     /// `RuleId`s marked `entry`.

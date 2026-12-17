@@ -212,6 +212,9 @@ pub struct ElemLeafRange {
     pub leaves: Range<usize>,
     /// For `ElementKind::Block`, leaf ranges for each alternative inside the block.
     pub block_alts: Vec<Vec<ElemLeafRange>>,
+    /// For `ElementKind::Block`, internal Glushkov follow lists per leaf (`leaf - leaves.start`)
+    /// recorded before outer quantifier back-edges are added.
+    pub internal_follow: Vec<Vec<usize>>,
 }
 
 /// Glushkov position NFA compiled from one `.g4` alternative.
@@ -532,12 +535,20 @@ impl<'a> GlushkovBuilder<'a> {
         };
 
         let leaf_end = self.leaves.len();
+        let internal_follow = if matches!(elem.kind, ElementKind::Block(_)) {
+            (leaf_start..leaf_end)
+                .map(|u| self.follow[u].iter().copied().collect())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let frag = self.apply_quantifier(base, elem.quantifier, elem.span);
         (
             frag,
             ElemLeafRange {
                 leaves: leaf_start..leaf_end,
                 block_alts,
+                internal_follow,
             },
         )
     }

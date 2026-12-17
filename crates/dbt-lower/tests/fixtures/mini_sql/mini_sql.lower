@@ -9,6 +9,10 @@ lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
 
     extern rule drop_stmt(c) -> stmt;
 
+    fn make_ident(name: identifier) -> expr = Ident { name };
+
+    fn parse_int_expr(tok: token) -> expr = IntLit { value: parse_i32(tok) };
+
     default rule id_ -> identifier {
         JINJA_VAR => unsupported!("id_: jinja template"),
         tok @ _   => unquote_ident(tok),
@@ -26,7 +30,7 @@ lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
     }
 
     rule object_name(first=id_ (DOT rest+=id_)*) -> object_name =
-        ObjectName { path: [first] ++ rest };
+        ObjectName { path: flat_map([first] ++ rest, |id| [id]) };
 
     rule group_by_clause -> group_by {
         GROUP BY ALL => GroupByAll,
@@ -36,34 +40,36 @@ lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
     rule alter_stmt -> stmt {
         ALTER TABLE target=object_name RENAME new_name=id_ gb=group_by_clause? => {
             let opt_target: object_name? = Some(target);
-            let cloned_target = match opt_target {
-                None => unsupported!("unreachable"),
-                Some(t) => t,
-            };
-            let gb_val: group_by? = gb;
-            let is_group_all = match gb_val {
+            let cloned_target = opt_target ?? unsupported!("unreachable");
+            let is_group_all = match gb {
                 Some(GroupByAll) => true,
                 Some(GroupByExprs { .. }) | None => false,
             };
-            let op = RenameOp {
+            let gb_val: group_by? = gb.and_then(|g| Some(Some(g))).flatten();
+            let cloned_target = ObjectName {
+                path: cloned_target.path,
+                ..cloned_target
+            };
+            let op_init = RenameOp {
                 target: cloned_target,
                 new_name,
                 gb: gb_val,
+                is_group_all: false,
+            };
+            let op = RenameOp {
                 is_group_all,
+                ..op_init
             };
             RenameOp { op }
         },
-        ALTER .. => unsupported!("other ALTER statements"),
+        ALTER VIEW _ | ALTER SCHEMA _ => unsupported!("other ALTER statements"),
     }
 
-    rule set_expr(first=select_core (ops+=set_op terms+=select_core)*) -> query_body =
-        fold_left(first, zip(ops, terms), |acc, (op, rhs)| match op {
+    rule set_expr(first=select_core pairs+=(op=set_op rhs=select_core)*) -> query_body =
+        fold_left(first, pairs, |acc, (op, rhs)| match op {
             UNION q=(ALL | DISTINCT)? by_name=(BY NAME)? => SetOperation {
                 op: Union,
-                all: match q {
-                    None => false,
-                    Some(t) => t == ALL,
-                },
+                all: q.map(|t| t == ALL) ?? false,
                 by_name: by_name.is_some(),
                 left: acc,
                 right: rhs,
@@ -89,18 +95,15 @@ lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
         LPAREN first=table_elem (COMMA rest+=table_elem)* RPAREN
         (TAG tname=id_)? (TAG tnum=INT_LIT)?
     ) -> stmt = {
-        let (columns, constraints) = collect_table_elems([first] ++ rest);
-        let tag_num = match tnum {
-            None => None,
-            Some(tok) => Some(parse_i32(tok)),
-        };
+        let elems = collect_table_elems([first] ++ rest);
+        let tag_num = tnum.map(|tok| parse_i32(tok));
         CreateTable {
             name,
             replace: rep.is_some(),
             temporary: tmp.is_some(),
             if_not_exists: ine1.is_some() || ine2.is_some(),
-            columns,
-            constraints,
+            columns: elems.0,
+            constraints: elems.1,
             tag_name: tname,
             tag_num,
         }
@@ -153,7 +156,10 @@ lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
     rule primary_expr -> expr {
         lit=literal => lit,
         name=id_ => Ident { name },
-        LPAREN body=paren_body RPAREN => body,
+        LPAREN body=paren_body RPAREN => {
+            let lowered = lower(body);
+            Expr { span: lowered.span, ..lowered }
+        },
     }
 
     rule paren_body -> expr {
@@ -161,7 +167,7 @@ lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
         first=expr (COMMA rest+=expr)* => {
             let no_tail: expr? = None;
             match (rest, no_tail) {
-                ([], None) => match lower(first) {
+                ([], None) => match first {
                     Subquery { body } => WrappedSubquery { body },
                     other => other,
                 },
@@ -176,4 +182,24 @@ lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
         #StrLit(tok=STR) => StrLit { value: decode_str(tok) },
         #NullLit => NullLit,
     }
+
+    rule alias_word -> identifier {
+        tok @ _ => unquote_ident(tok),
+    }
+
+    entry rule tagged_items(
+        head=(id_ | alias_word)
+        rest+=(COMMA (name=id_ | name=alias_word | num=INT_LIT) (TAG tag=id_)?)*
+        EOF
+    ) -> expr* =
+        [make_ident(head)] ++ flat_map(rest, |(name, num, tag)| {
+            let item: expr = match (name, num) {
+                (Some(n), None) => make_ident(n),
+                (None, Some(k)) => parse_int_expr(k),
+            };
+            match tag {
+                Some(t) => [item, make_ident(t)],
+                None => [item],
+            }
+        });
 }

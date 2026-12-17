@@ -8,8 +8,8 @@ use crate::projection::{
 };
 use crate::schemas::SchemaEnv;
 use crate::sema::types::{
-    BoundSlot, RuleId, Ty, TypedExpr, TypedExternFn, TypedRule, TypedRuleArm, TypedRuleKind,
-    TypedSpec, TypedTokenMapArm, UnwrapAlt,
+    BoundSlot, RuleId, Ty, TypedExpr, TypedExternFn, TypedLocalFn, TypedRule, TypedRuleArm,
+    TypedRuleKind, TypedSpec, TypedTokenMapArm, UnwrapAlt,
 };
 
 /// Lowered IR for one `.lower` specification ready for target code emission.
@@ -25,6 +25,8 @@ pub struct LowerIr<'a> {
     pub has_span_type: bool,
     /// Declared `extern fn`s.
     pub extern_fns: &'a [TypedExternFn],
+    /// Declared private `fn` helpers.
+    pub local_fns: &'a [TypedLocalFn],
     /// Generated Rust function name for each [`RuleId`].
     pub rule_fn_names: Vec<String>,
     /// Lowered rules in declaration order.
@@ -198,6 +200,7 @@ pub fn build_ir<'a>(
         any_fallible: typed.any_fallible,
         has_span_type: schemas.asdl.has_span_type,
         extern_fns: &typed.extern_fns,
+        local_fns: &typed.local_fns,
         rule_fn_names,
         rules,
     }

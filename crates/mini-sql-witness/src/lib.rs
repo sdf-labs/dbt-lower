@@ -217,6 +217,7 @@ pub fn parse_and_lower_sexpr(sql: &str) -> Result<String, LowerError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lower_gen::lower_tagged_items;
 
     #[test]
     fn lowers_select_with_predicates_arithmetic_and_literals() {
@@ -339,5 +340,64 @@ mod tests {
         let schema_err = parse_and_lower_sexpr("ALTER SCHEMA s")
             .expect_err("ALTER SCHEMA falls into ALTER .. unsupported arm");
         assert_eq!(schema_err.message, "other ALTER statements");
+    }
+
+    #[test]
+    fn preserves_base_span_in_product_and_sum_attr_updates() {
+        let bump = Bump::new();
+        let ctx = WitnessCtx { bump: &bump };
+        let sql = "SELECT (1)";
+        let file = Arena::with(|parse_arena| {
+            let lexer =
+                MiniSqlLexer::<_, CommonTokenFactory>::new(parse_arena, InputStream::new(sql));
+            let tokens = CommonTokenStream::new(lexer);
+            let mut parser = MiniSqlParser::new(parse_arena, tokens);
+            let root = parser.root().expect("parses");
+            lower_root(&ctx, root).map(|f| f.to_owned())
+        })
+        .expect("lowers");
+        let owned::Stmt::QueryStmt(qs) = &file.statements[0] else {
+            panic!("expected QueryStmt");
+        };
+        let owned::QueryBody::Select(sel) = qs.body.as_ref() else {
+            panic!("expected Select");
+        };
+        let owned::Expr::IntLit(lit) = &sel.projection[0] else {
+            panic!("expected IntLit");
+        };
+        assert_eq!(lit.value, 1);
+        assert_eq!(lit.span, Span { start: 8, end: 9 });
+    }
+
+    #[test]
+    fn lowers_structured_repetitions_rule_unions_and_disjoint_choices() {
+        let bump = Bump::new();
+        let ctx = WitnessCtx { bump: &bump };
+        let sql = "by, foo TAG t1, 42, all TAG t2, 7";
+        let exprs = Arena::with(|parse_arena| {
+            let lexer =
+                MiniSqlLexer::<_, CommonTokenFactory>::new(parse_arena, InputStream::new(sql));
+            let tokens = CommonTokenStream::new(lexer);
+            let mut parser = MiniSqlParser::new(parse_arena, tokens);
+            let root = parser.tagged_items().expect("tagged_items parses");
+            lower_tagged_items(&ctx, root).map(|v| {
+                v.into_iter()
+                    .map(|e| e.to_owned().to_sexpr())
+                    .collect::<Vec<_>>()
+            })
+        })
+        .expect("tagged_items lowers");
+        assert_eq!(
+            exprs,
+            vec![
+                "(Ident (name \"by\"))",
+                "(Ident (name \"foo\"))",
+                "(Ident (name \"t1\"))",
+                "(IntLit (value 42))",
+                "(Ident (name \"all\"))",
+                "(Ident (name \"t2\"))",
+                "(IntLit (value 7))",
+            ]
+        );
     }
 }

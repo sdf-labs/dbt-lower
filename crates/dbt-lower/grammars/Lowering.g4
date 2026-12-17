@@ -12,12 +12,14 @@ spec
 decl
     : EXTERN FN name=ident LPAREN param_list? RPAREN ARROW ret=type_ref SEMI
       #ExternFnDecl
+    | FN name=ident LPAREN param_list? RPAREN ARROW ret=type_ref EQ body=expr SEMI
+      #LocalFnDecl
     | rule_mod* EXTERN RULE name=ident LPAREN ctx_param=ident (COMMA param)* COMMA? RPAREN
       ARROW ret=type_ref SEMI
       #ExternRuleDecl
     | rule_mod* UNWRAP RULE target=unwrap_target ARROW ret=type_ref SEMI
       #UnwrapRuleDecl
-    | rule_mod* RULE name=ident rule_params? rule_tail
+    | rule_mod* RULE target=unwrap_target rule_params? rule_tail
       #RuleDecl
     ;
 
@@ -55,8 +57,12 @@ rule_tail
     ;
 
 rule_arm
-    : HASH alt_label=ident (LPAREN ebnf_seq? RPAREN)? FAT_ARROW body=expr   #LabeledRuleArm
-    | pattern=ebnf_seq FAT_ARROW body=expr                                  #UnlabeledRuleArm
+    : rule_arm_pat (PIPE rule_arm_pat)* FAT_ARROW body=expr
+    ;
+
+rule_arm_pat
+    : HASH alt_label=ident (LPAREN ebnf_seq? RPAREN)?   #LabeledRuleArmPat
+    | pattern=ebnf_seq                                  #UnlabeledRuleArmPat
     ;
 
 token_map_arm
@@ -114,7 +120,11 @@ ebnf_alt
 
 expr
     : PIPE closure_param (COMMA closure_param)* COMMA? PIPE body=expr   #ClosureExpr
-    | or_expr                                                           #OrExprWrap
+    | coalesce_expr                                                     #CoalesceExprWrap
+    ;
+
+coalesce_expr
+    : or_expr (QUEST_QUEST coalesce_expr)?
     ;
 
 or_expr
@@ -143,7 +153,9 @@ postfix_expr
     ;
 
 postfix_op
-    : DOT method=ident LPAREN arg_list? RPAREN
+    : DOT method=ident LPAREN arg_list? RPAREN   #MethodCallOp
+    | DOT field=ident                            #FieldAccessOp
+    | DOT index=INT                              #TupleIndexOp
     ;
 
 primary_expr
@@ -186,6 +198,10 @@ primary_expr
 // Scrutinee/condition expressions disallow top-level StructLit so `match op { ... }`
 // and `if cond { ... }` never confuse `{` with a struct literal.
 cond_expr
+    : cond_or_expr (QUEST_QUEST cond_expr)?
+    ;
+
+cond_or_expr
     : cond_and_expr (OR_OR cond_and_expr)*
     ;
 
@@ -243,7 +259,8 @@ named_arg
     ;
 
 field_init_list
-    : field_init (COMMA field_init)* COMMA?
+    : DOT_DOT rest_base=expr COMMA?                                         #FieldInitOnlyBase
+    | field_init (COMMA field_init)* (COMMA DOT_DOT rest_base=expr)? COMMA? #FieldInitEntries
     ;
 
 field_init
@@ -363,6 +380,7 @@ AND_AND     : '&&' ;
 EQ_EQ       : '==' ;
 BANG_EQ     : '!=' ;
 DOT_DOT     : '..' ;
+QUEST_QUEST : '??' ;
 
 LBRACE      : '{' ;
 RBRACE      : '}' ;

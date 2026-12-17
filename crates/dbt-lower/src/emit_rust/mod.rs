@@ -9,7 +9,7 @@ use crate::projection::ProjectedCst;
 use crate::schemas::SchemaEnv;
 
 use self::expr_emit::{RustEmitter, escape_ident, rust_ty, ty_needs_parse_lifetime};
-use self::model::{FileContext, RuleFnModel, TraitMethodModel};
+use self::model::{FileContext, LocalFnModel, RuleFnModel, TraitMethodModel};
 
 const RUST_TEMPLATE: &str = include_str!("../../templates/rust_lower.jinja");
 
@@ -61,6 +61,41 @@ pub fn emit_rust(
     let mut extern_rules = Vec::new();
     let mut rule_fns = Vec::with_capacity(ir.rules.len());
     let mut needs_u64_helper = false;
+    let mut local_fns = Vec::with_capacity(ir.local_fns.len());
+    for lf in ir.local_fns {
+        let extra_params = if lf.params.is_empty() {
+            String::new()
+        } else {
+            let list = lf
+                .params
+                .iter()
+                .map(|(n, ty)| format!("{}: {}", escape_ident(n), rust_ty(ty, schemas)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(", {list}")
+        };
+        let base_ret = rust_ty(&lf.ret_ty, schemas);
+        let fn_ret_ty = if lf.fallible {
+            format!("Result<{base_ret}, C::Error>")
+        } else {
+            base_ret
+        };
+        let mut emitter = RustEmitter::new(ir, schemas, projected, lf.fallible);
+        let expr = emitter.emit_expr(&lf.body);
+        needs_u64_helper |= emitter.uses_u64;
+        let body = if lf.fallible {
+            format!("    Ok({expr})\n")
+        } else {
+            format!("    {expr}\n")
+        };
+        local_fns.push(LocalFnModel {
+            fn_name: format!("__fn_{}", lf.name),
+            source_name: lf.name.clone(),
+            extra_params,
+            ret_ty: fn_ret_ty,
+            body,
+        });
+    }
 
     for rule in &ir.rules {
         let g4_rule = schemas.grammar.rule(rule.grammar_rule_index);
@@ -170,6 +205,7 @@ pub fn emit_rust(
         needs_u64_helper,
         extern_fns,
         extern_rules,
+        local_fns,
         rule_fns,
     };
 

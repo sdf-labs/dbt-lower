@@ -122,3 +122,12 @@ id_
     | KEY
     | TAG
     ;
+
+alias_word
+    : BY
+    | ALL
+    ;
+
+tagged_items
+    : (id_ | alias_word) (COMMA (id_ | alias_word | INT_LIT) (TAG id_)?)* EOF
+    ;

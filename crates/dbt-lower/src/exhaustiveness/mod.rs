@@ -9,8 +9,8 @@ use crate::projection::{AltBindingKind, ProjectedCst, format_sym};
 use crate::schemas::SchemaEnv;
 use crate::sema::ebnf::single_token_alt_ids;
 use crate::sema::types::{
-    RuleId, Ty, TypedExpr, TypedExprKind, TypedRule, TypedRuleArm, TypedRuleKind, TypedSpec,
-    TypedTokenMapArm, TypedTokenPat,
+    LocalFnId, RuleId, Ty, TypedClosurePat, TypedExpr, TypedExprKind, TypedPat, TypedRule,
+    TypedRuleArm, TypedRuleKind, TypedSpec, TypedTokenMapArm, TypedTokenPat,
 };
 
 use self::maranget::check_match_matrix;
@@ -22,45 +22,84 @@ pub fn check(
     projected: &ProjectedCst,
     diags: &mut DiagCollector,
 ) {
-    let reachable = compute_reachable_rules(typed);
+    let (reachable_rules, reachable_fns) = compute_reachable(typed);
 
-    for &rule_id in &reachable {
+    for &rule_id in &reachable_rules {
         let rule = &typed.rules[rule_id.0];
         check_rule(rule, schemas, projected, diags);
     }
+    for &fn_id in &reachable_fns {
+        let lf = &typed.local_fns[fn_id.0];
+        check_expr_exhaustiveness(&lf.body, schemas, projected, diags);
+    }
 }
 
-fn compute_reachable_rules(typed: &TypedSpec) -> Vec<RuleId> {
-    let mut visited = HashSet::new();
-    let mut order = Vec::new();
-    let mut queue = VecDeque::new();
+fn compute_reachable(typed: &TypedSpec) -> (Vec<RuleId>, Vec<LocalFnId>) {
+    let mut visited_rules = HashSet::new();
+    let mut visited_fns = HashSet::new();
+    let mut rule_order = Vec::new();
+    let mut fn_order = Vec::new();
+    let mut rule_queue = VecDeque::new();
+    let mut fn_queue = VecDeque::new();
 
     if typed.entry_rules.is_empty() {
         for r in &typed.rules {
-            if visited.insert(r.id) {
-                queue.push_back(r.id);
+            if visited_rules.insert(r.id) {
+                rule_queue.push_back(r.id);
+            }
+        }
+        for lf in &typed.local_fns {
+            if visited_fns.insert(lf.id) {
+                fn_queue.push_back(lf.id);
             }
         }
     } else {
         for &id in &typed.entry_rules {
-            if visited.insert(id) {
-                queue.push_back(id);
+            if visited_rules.insert(id) {
+                rule_queue.push_back(id);
             }
         }
     }
 
-    while let Some(id) = queue.pop_front() {
-        order.push(id);
-        let rule = &typed.rules[id.0];
-        let mut callees: Vec<RuleId> = rule.callees.iter().copied().collect();
-        callees.sort_unstable();
-        for callee in callees {
-            if visited.insert(callee) {
-                queue.push_back(callee);
+    while !rule_queue.is_empty() || !fn_queue.is_empty() {
+        while let Some(id) = rule_queue.pop_front() {
+            rule_order.push(id);
+            let rule = &typed.rules[id.0];
+            let mut callees: Vec<RuleId> = rule.callees.iter().copied().collect();
+            callees.sort_unstable();
+            for callee in callees {
+                if visited_rules.insert(callee) {
+                    rule_queue.push_back(callee);
+                }
+            }
+            let mut local_callees: Vec<LocalFnId> = rule.local_callees.iter().copied().collect();
+            local_callees.sort_unstable();
+            for fn_id in local_callees {
+                if visited_fns.insert(fn_id) {
+                    fn_queue.push_back(fn_id);
+                }
+            }
+        }
+        while let Some(fn_id) = fn_queue.pop_front() {
+            fn_order.push(fn_id);
+            let lf = &typed.local_fns[fn_id.0];
+            let mut callees: Vec<RuleId> = lf.callees.iter().copied().collect();
+            callees.sort_unstable();
+            for callee in callees {
+                if visited_rules.insert(callee) {
+                    rule_queue.push_back(callee);
+                }
+            }
+            let mut local_callees: Vec<LocalFnId> = lf.local_callees.iter().copied().collect();
+            local_callees.sort_unstable();
+            for child_fn in local_callees {
+                if visited_fns.insert(child_fn) {
+                    fn_queue.push_back(child_fn);
+                }
             }
         }
     }
-    order
+    (rule_order, fn_order)
 }
 
 fn check_rule(
@@ -255,24 +294,53 @@ fn check_unused_cst_slots(
     let mut used = HashSet::new();
     collect_used_vars(&arm.body, &mut used);
 
+    if let Some(wb) = &arm.wildcard_binding
+        && !wb.starts_with('_')
+        && !used.contains(wb)
+    {
+        let diag = diags.error(
+            "dbt_lower::E202",
+            arm.span,
+            format!("bound token wildcard `{wb}` is never used"),
+            "unused token binding",
+        );
+        diag.with_help("use this binding in the arm body, prefix it with `_`, or replace with `_`");
+    }
+
     for slot in &arm.slots {
         if slot.name.starts_with('_') {
             continue;
         }
-        if contains_cst_rule(&slot.ty) && !used.contains(&slot.name) {
-            let diag = diags.error(
-                "dbt_lower::E202",
-                slot.span,
-                format!(
-                    "bound CST subrule `{}: {}` is never lowered or used",
-                    slot.name,
-                    slot.ty.display(grammar)
-                ),
-                "unused CST binding",
-            );
-            diag.with_help(
-                "lower this binding, pass it to an `extern fn`, or explicitly discard it with `_`",
-            );
+        if !used.contains(&slot.name) {
+            if contains_cst_rule(&slot.ty) {
+                let diag = diags.error(
+                    "dbt_lower::E202",
+                    slot.span,
+                    format!(
+                        "bound CST subrule `{}: {}` is never lowered or used",
+                        slot.name,
+                        slot.ty.display(grammar)
+                    ),
+                    "unused CST binding",
+                );
+                diag.with_help(
+                    "lower this binding, pass it to an `extern fn`, or explicitly discard it with `_`",
+                );
+            } else {
+                let diag = diags.error(
+                    "dbt_lower::E202",
+                    slot.span,
+                    format!(
+                        "bound EBNF element `{}: {}` is never used",
+                        slot.name,
+                        slot.ty.display(grammar)
+                    ),
+                    "unused EBNF binding",
+                );
+                diag.with_help(
+                    "use this binding in the arm body, prefix it with `_`, or explicitly discard it with `_`",
+                );
+            }
         }
     }
 }
@@ -391,6 +459,17 @@ fn check_expr_exhaustiveness(
                 check_expr_exhaustiveness(v, schemas, projected, diags);
             }
         }
+        TypedExprKind::StructUpdate { base, fields, .. }
+        | TypedExprKind::SumAttrUpdate { base, fields, .. } => {
+            check_expr_exhaustiveness(base, schemas, projected, diags);
+            for (_, v) in fields {
+                check_expr_exhaustiveness(v, schemas, projected, diags);
+            }
+        }
+        TypedExprKind::FieldAccess { receiver, .. }
+        | TypedExprKind::TupleIndex { receiver, .. } => {
+            check_expr_exhaustiveness(receiver, schemas, projected, diags);
+        }
         TypedExprKind::ListLit(elems) | TypedExprKind::TupleLit(elems) => {
             for e in elems {
                 check_expr_exhaustiveness(e, schemas, projected, diags);
@@ -412,17 +491,49 @@ fn check_expr_exhaustiveness(
             check_expr_exhaustiveness(b, schemas, projected, diags);
         }
         TypedExprKind::FoldLeft {
-            init, iter, body, ..
+            init,
+            iter,
+            acc_pat,
+            item_pat,
+            body,
         } => {
             check_expr_exhaustiveness(init, schemas, projected, diags);
             check_expr_exhaustiveness(iter, schemas, projected, diags);
+            check_unused_closure_pat(acc_pat, body, diags);
+            check_unused_closure_pat(item_pat, body, diags);
             check_expr_exhaustiveness(body, schemas, projected, diags);
         }
-        TypedExprKind::MapList { iter, body, .. } => {
+        TypedExprKind::MapList {
+            iter,
+            item_pat,
+            body,
+        }
+        | TypedExprKind::FlatMapList {
+            iter,
+            item_pat,
+            body,
+        } => {
             check_expr_exhaustiveness(iter, schemas, projected, diags);
+            check_unused_closure_pat(item_pat, body, diags);
             check_expr_exhaustiveness(body, schemas, projected, diags);
         }
-        TypedExprKind::ExternCall { args, .. } | TypedExprKind::Unsupported { args } => {
+        TypedExprKind::OptionMap {
+            receiver,
+            param_pat,
+            body,
+        }
+        | TypedExprKind::OptionAndThen {
+            receiver,
+            param_pat,
+            body,
+        } => {
+            check_expr_exhaustiveness(receiver, schemas, projected, diags);
+            check_unused_closure_pat(param_pat, body, diags);
+            check_expr_exhaustiveness(body, schemas, projected, diags);
+        }
+        TypedExprKind::ExternCall { args, .. }
+        | TypedExprKind::LocalFnCall { args, .. }
+        | TypedExprKind::Unsupported { args } => {
             for a in args {
                 check_expr_exhaustiveness(a, schemas, projected, diags);
             }
@@ -439,11 +550,15 @@ fn check_expr_exhaustiveness(
                 check_expr_exhaustiveness(a, schemas, projected, diags);
             }
         }
-        TypedExprKind::Match { scrutinee, arms } => {
+        TypedExprKind::Match {
+            scrutinee,
+            arms,
+            uninhabited,
+        } => {
             check_expr_exhaustiveness(scrutinee, schemas, projected, diags);
             let arm_pats: Vec<Vec<_>> = arms.iter().map(|a| a.patterns.clone()).collect();
             let (dead_arms, witness) =
-                check_match_matrix(&scrutinee.coerced_ty, &arm_pats, schemas);
+                check_match_matrix(&scrutinee.coerced_ty, &arm_pats, uninhabited, schemas);
 
             for dead_idx in dead_arms {
                 diags.warn(
@@ -463,6 +578,9 @@ fn check_expr_exhaustiveness(
                 );
             }
             for arm in arms {
+                if let Some(first_pat) = arm.patterns.first() {
+                    check_unused_match_pat(first_pat, &arm.body, diags);
+                }
                 check_expr_exhaustiveness(&arm.body, schemas, projected, diags);
             }
         }
@@ -496,8 +614,9 @@ fn check_expr_exhaustiveness(
             check_expr_exhaustiveness(else_branch, schemas, projected, diags);
         }
         TypedExprKind::Block { stmts, tail } => {
-            for (_, v) in stmts {
+            for (i, (pat, v)) in stmts.iter().enumerate() {
                 check_expr_exhaustiveness(v, schemas, projected, diags);
+                check_unused_let_pat(pat, &stmts[i + 1..], tail, diags);
             }
             check_expr_exhaustiveness(tail, schemas, projected, diags);
         }
@@ -536,6 +655,17 @@ fn collect_used_vars_scoped(
                 collect_used_vars_scoped(v, shadowed, out);
             }
         }
+        TypedExprKind::StructUpdate { base, fields, .. }
+        | TypedExprKind::SumAttrUpdate { base, fields, .. } => {
+            collect_used_vars_scoped(base, shadowed, out);
+            for (_, v) in fields {
+                collect_used_vars_scoped(v, shadowed, out);
+            }
+        }
+        TypedExprKind::FieldAccess { receiver, .. }
+        | TypedExprKind::TupleIndex { receiver, .. } => {
+            collect_used_vars_scoped(receiver, shadowed, out);
+        }
         TypedExprKind::ListLit(es) | TypedExprKind::TupleLit(es) => {
             for e in es {
                 collect_used_vars_scoped(e, shadowed, out);
@@ -573,13 +703,35 @@ fn collect_used_vars_scoped(
             iter,
             item_pat,
             body,
+        }
+        | TypedExprKind::FlatMapList {
+            iter,
+            item_pat,
+            body,
         } => {
             collect_used_vars_scoped(iter, shadowed, out);
             let mut inner = shadowed.clone();
             collect_closure_pat_names(item_pat, &mut inner);
             collect_used_vars_scoped(body, &inner, out);
         }
-        TypedExprKind::ExternCall { args, .. } | TypedExprKind::Unsupported { args } => {
+        TypedExprKind::OptionMap {
+            receiver,
+            param_pat,
+            body,
+        }
+        | TypedExprKind::OptionAndThen {
+            receiver,
+            param_pat,
+            body,
+        } => {
+            collect_used_vars_scoped(receiver, shadowed, out);
+            let mut inner = shadowed.clone();
+            collect_closure_pat_names(param_pat, &mut inner);
+            collect_used_vars_scoped(body, &inner, out);
+        }
+        TypedExprKind::ExternCall { args, .. }
+        | TypedExprKind::LocalFnCall { args, .. }
+        | TypedExprKind::Unsupported { args } => {
             for a in args {
                 collect_used_vars_scoped(a, shadowed, out);
             }
@@ -596,7 +748,9 @@ fn collect_used_vars_scoped(
                 collect_used_vars_scoped(a, shadowed, out);
             }
         }
-        TypedExprKind::Match { scrutinee, arms } => {
+        TypedExprKind::Match {
+            scrutinee, arms, ..
+        } => {
             collect_used_vars_scoped(scrutinee, shadowed, out);
             for arm in arms {
                 let mut inner = shadowed.clone();
@@ -648,13 +802,13 @@ fn collect_used_vars_scoped(
     }
 }
 
-fn collect_closure_pat_names(pat: &crate::sema::types::TypedClosurePat, out: &mut HashSet<String>) {
+fn collect_closure_pat_names(pat: &TypedClosurePat, out: &mut HashSet<String>) {
     match pat {
-        crate::sema::types::TypedClosurePat::Wildcard => {}
-        crate::sema::types::TypedClosurePat::Ident(name, _) => {
+        TypedClosurePat::Wildcard => {}
+        TypedClosurePat::Ident(name, _, _) => {
             out.insert(name.clone());
         }
-        crate::sema::types::TypedClosurePat::Tuple(elems) => {
+        TypedClosurePat::Tuple(elems) => {
             for e in elems {
                 collect_closure_pat_names(e, out);
             }
@@ -662,28 +816,128 @@ fn collect_closure_pat_names(pat: &crate::sema::types::TypedClosurePat, out: &mu
     }
 }
 
-fn collect_typed_pat_names(pat: &crate::sema::types::TypedPat, out: &mut HashSet<String>) {
+fn collect_closure_pat_spans(pat: &TypedClosurePat, out: &mut Vec<(String, crate::ast::Span)>) {
     match pat {
-        crate::sema::types::TypedPat::Bind { name, .. } => {
+        TypedClosurePat::Wildcard => {}
+        TypedClosurePat::Ident(name, _, span) => out.push((name.clone(), *span)),
+        TypedClosurePat::Tuple(elems) => {
+            for e in elems {
+                collect_closure_pat_spans(e, out);
+            }
+        }
+    }
+}
+
+fn collect_typed_pat_spans(pat: &TypedPat, out: &mut Vec<(String, crate::ast::Span)>) {
+    match pat {
+        TypedPat::Bind { name, span, .. } => out.push((name.clone(), *span)),
+        TypedPat::Some(inner) => collect_typed_pat_spans(inner, out),
+        TypedPat::Tuple(elems) | TypedPat::List(elems) => {
+            for e in elems {
+                collect_typed_pat_spans(e, out);
+            }
+        }
+        TypedPat::AsdlCtor { fields, .. } => {
+            for (_, p) in fields {
+                collect_typed_pat_spans(p, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn check_unused_closure_pat(pat: &TypedClosurePat, body: &TypedExpr, diags: &mut DiagCollector) {
+    let mut binds = Vec::new();
+    collect_closure_pat_spans(pat, &mut binds);
+    if binds.is_empty() {
+        return;
+    }
+    let mut used = HashSet::new();
+    collect_used_vars(body, &mut used);
+    for (name, span) in binds {
+        if !name.starts_with('_') && !used.contains(&name) {
+            diags.warn(
+                "dbt_lower::W203",
+                span,
+                format!("unused closure parameter `{name}`"),
+                "unused binding; prefix with `_` to silence",
+            );
+        }
+    }
+}
+
+fn check_unused_match_pat(pat: &TypedPat, body: &TypedExpr, diags: &mut DiagCollector) {
+    let mut binds = Vec::new();
+    collect_typed_pat_spans(pat, &mut binds);
+    if binds.is_empty() {
+        return;
+    }
+    let mut used = HashSet::new();
+    collect_used_vars(body, &mut used);
+    for (name, span) in binds {
+        if !name.starts_with('_') && !used.contains(&name) {
+            diags.warn(
+                "dbt_lower::W203",
+                span,
+                format!("unused pattern binding `{name}`"),
+                "unused binding; prefix with `_` to silence",
+            );
+        }
+    }
+}
+
+fn check_unused_let_pat(
+    pat: &TypedClosurePat,
+    rest_stmts: &[(TypedClosurePat, TypedExpr)],
+    tail: &TypedExpr,
+    diags: &mut DiagCollector,
+) {
+    let mut binds = Vec::new();
+    collect_closure_pat_spans(pat, &mut binds);
+    if binds.is_empty() {
+        return;
+    }
+    let mut shadowed = HashSet::new();
+    let mut used = HashSet::new();
+    for (next_pat, next_val) in rest_stmts {
+        collect_used_vars_scoped(next_val, &shadowed, &mut used);
+        collect_closure_pat_names(next_pat, &mut shadowed);
+    }
+    collect_used_vars_scoped(tail, &shadowed, &mut used);
+    for (name, span) in binds {
+        if !name.starts_with('_') && !used.contains(&name) {
+            diags.warn(
+                "dbt_lower::W203",
+                span,
+                format!("unused `let` binding `{name}`"),
+                "unused binding; prefix with `_` to silence",
+            );
+        }
+    }
+}
+
+fn collect_typed_pat_names(pat: &TypedPat, out: &mut HashSet<String>) {
+    match pat {
+        TypedPat::Bind { name, .. } => {
             out.insert(name.clone());
         }
-        crate::sema::types::TypedPat::Some(inner) => collect_typed_pat_names(inner, out),
-        crate::sema::types::TypedPat::Tuple(elems) | crate::sema::types::TypedPat::List(elems) => {
+        TypedPat::Some(inner) => collect_typed_pat_names(inner, out),
+        TypedPat::Tuple(elems) | TypedPat::List(elems) => {
             for e in elems {
                 collect_typed_pat_names(e, out);
             }
         }
-        crate::sema::types::TypedPat::AsdlCtor { fields, .. } => {
+        TypedPat::AsdlCtor { fields, .. } => {
             for (_, p) in fields {
                 collect_typed_pat_names(p, out);
             }
         }
-        crate::sema::types::TypedPat::Wildcard
-        | crate::sema::types::TypedPat::None
-        | crate::sema::types::TypedPat::Token(_)
-        | crate::sema::types::TypedPat::Bool(_)
-        | crate::sema::types::TypedPat::Int(_)
-        | crate::sema::types::TypedPat::Str(_)
-        | crate::sema::types::TypedPat::Error => {}
+        TypedPat::Wildcard
+        | TypedPat::None
+        | TypedPat::Token(_)
+        | TypedPat::Bool(_)
+        | TypedPat::Int(_)
+        | TypedPat::Str(_)
+        | TypedPat::Error => {}
     }
 }

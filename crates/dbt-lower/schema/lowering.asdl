@@ -13,6 +13,7 @@ module Lowering
           span span)
 
   decl = ExternFn(identifier name, param* params, type_ref ret)
+       | LocalFn(identifier name, param* params, type_ref ret, expr body)
        | ExternRule(bool is_entry, bool is_default,
                     identifier name, identifier ctx_param,
                     param* params, type_ref ret)
@@ -21,6 +22,9 @@ module Lowering
        | Rule(bool is_entry, bool is_default,
               identifier name, param* params,
               type_ref ret, rule_body body)
+       | RuleGroup(bool is_entry, bool is_default,
+                   identifier* names, param* params,
+                   type_ref ret, rule_body body)
        attributes (span span)
 
   param = (identifier name, type_ref ty, span span)
@@ -30,7 +34,9 @@ module Lowering
             | TokenMap(token_map_arm* arms)
             attributes (span span)
 
-  rule_arm = (identifier? alt_label, ebnf_elem* pattern, expr body, span span)
+  rule_arm = (identifier? alt_label, ebnf_elem* pattern, rule_arm_alt* extra_patterns, expr body, span span)
+
+  rule_arm_alt = (identifier? alt_label, ebnf_elem* pattern, span span)
 
   token_map_arm = (token_pat* tokens, expr body, span span)
 
@@ -70,11 +76,13 @@ module Lowering
        | IntLit(long value)
        | BoolLit(bool value)
        | CurrentSpan
-       | StructLit(identifier ctor, field_init* fields)
+       | StructLit(identifier ctor, field_init* fields, expr? base)
        | ListLit(expr* elems)
        | TupleLit(expr* elems)
        | Call(identifier callee, expr* args)
        | MethodCall(expr receiver, identifier method, expr* args)
+       | FieldAccess(expr receiver, identifier field)
+       | TupleIndex(expr receiver, int index)
        | LowerCall(identifier? rule_name, expr target, named_arg* args)
        | Unsupported(expr* args)
        | Matches(expr scrutinee, match_pat pattern)
@@ -97,7 +105,7 @@ module Lowering
                 | ParamTuple(closure_param* elems)
                 attributes (span span)
 
-  bin_op = Concat | Or | And | Eq | NotEq
+  bin_op = Concat | Or | And | Eq | NotEq | Coalesce
 
   unary_op = Not
 

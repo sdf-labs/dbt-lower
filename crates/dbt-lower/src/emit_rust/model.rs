@@ -27,6 +27,8 @@ pub struct FileContext {
     pub extern_fns: Vec<TraitMethodModel>,
     /// Trait methods for `extern rule` declarations.
     pub extern_rules: Vec<TraitMethodModel>,
+    /// Emitted module-private helper functions for local `fn` declarations.
+    pub local_fns: Vec<LocalFnModel>,
     /// Emitted lowering functions for all rules.
     pub rule_fns: Vec<RuleFnModel>,
 }
@@ -42,6 +44,21 @@ pub struct TraitMethodModel {
     pub params: String,
     /// Rendered Rust return type.
     pub ret_ty: String,
+}
+
+/// One emitted module-private `fn __fn_<name>(...)` helper function.
+#[derive(Clone, Debug, Serialize)]
+pub struct LocalFnModel {
+    /// Emitted Rust function name (for example `__fn_helper`).
+    pub fn_name: String,
+    /// Authored `.lower` function name (for doc comment).
+    pub source_name: String,
+    /// Extra parameters rendered as `, name: Ty, ...` (or empty string).
+    pub extra_params: String,
+    /// Rendered Rust return type (wrapped in `Result<_, C::Error>` when fallible).
+    pub ret_ty: String,
+    /// Rendered Rust function body.
+    pub body: String,
 }
 
 /// One emitted `pub fn lower_<rule>(...)` function.

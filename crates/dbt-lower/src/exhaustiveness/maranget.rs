@@ -6,7 +6,7 @@ use dbt_asdl::codegen::rust::InfoKind;
 
 use crate::schemas::{CtorTarget, SchemaEnv};
 use crate::sema::pat::asdl_field_ty;
-use crate::sema::types::{Ty, TypedPat};
+use crate::sema::types::{TupleChoiceConstraints, Ty, TypedPat};
 
 /// Constructor head in a Maranget pattern matrix.
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
@@ -106,6 +106,7 @@ impl Witness {
 pub(crate) fn check_match_matrix(
     scrutinee_ty: &Ty,
     arm_patterns: &[Vec<TypedPat>],
+    uninhabited: &TupleChoiceConstraints,
     schemas: &SchemaEnv,
 ) -> (Vec<usize>, Option<Witness>) {
     if matches!(scrutinee_ty, Ty::Error | Ty::Never) {
@@ -116,6 +117,37 @@ pub(crate) fn check_match_matrix(
     let mut dead_arms = Vec::new();
     let col_tys = [scrutinee_ty.clone()];
 
+    if let Ty::Tuple(elems) = scrutinee_ty
+        && !uninhabited.is_empty()
+    {
+        let arity = elems.len();
+        for cols in &uninhabited.non_all_none {
+            let row = (0..arity)
+                .map(|i| {
+                    if cols.contains(&i) {
+                        MPat::App(Ctor::OptionNone, Vec::new())
+                    } else {
+                        MPat::Wild
+                    }
+                })
+                .collect();
+            matrix.push(vec![MPat::App(Ctor::Tuple(arity), row)]);
+        }
+        for &(ca, cb) in &uninhabited.mutually_exclusive {
+            if ca < arity && cb < arity {
+                let row = (0..arity)
+                    .map(|i| {
+                        if i == ca || i == cb {
+                            MPat::App(Ctor::OptionSome, vec![MPat::Wild])
+                        } else {
+                            MPat::Wild
+                        }
+                    })
+                    .collect();
+                matrix.push(vec![MPat::App(Ctor::Tuple(arity), row)]);
+            }
+        }
+    }
     for (arm_idx, pats) in arm_patterns.iter().enumerate() {
         let mut any_useful = false;
         let mut arm_rows = Vec::with_capacity(pats.len());

@@ -11,9 +11,9 @@ use crate::projection::{ProjectedCst, SymClass};
 use crate::schemas::SchemaEnv;
 use crate::sema::pat::asdl_field_ty;
 use crate::sema::types::{
-    BoundSlot, BuiltinMethod, BuiltinTy, Coercion, DefaultFieldValue, SlotCapture, SpanOfKind, Ty,
-    TypedClosurePat, TypedExpr, TypedExprKind, TypedMatchArm, TypedPat, TypedTokenMapArm,
-    TypedTokenPat,
+    BoundSlot, BuiltinMethod, BuiltinTy, Coercion, DefaultFieldValue, GroupCard, SlotCapture,
+    SpanOfKind, Ty, TypedClosurePat, TypedExpr, TypedExprKind, TypedMatchArm, TypedPat,
+    TypedTokenMapArm, TypedTokenPat,
 };
 
 /// Returns `true` when `ty` references any CST node or token with parse-arena lifetime `'p`.
@@ -433,80 +433,162 @@ impl<'a> RustEmitter<'a> {
         let mut out = String::new();
         for slot in slots {
             let var = escape_ident(&slot.name);
-            match &slot.capture {
-                SlotCapture::SingleRule { rule_index, leaves } => {
-                    let ctx_all = self.schemas.grammar.context_all_type(*rule_index);
-                    let idx = leaves[0];
-                    writeln!(
+            let expr = self.emit_direct_index_slot_expr(&slot.ty, &slot.capture);
+            writeln!(out, "let {var} = {expr};").unwrap();
+        }
+        out
+    }
+
+    fn emit_direct_index_slot_expr(&self, ty: &Ty, capture: &SlotCapture) -> String {
+        match capture {
+            SlotCapture::SingleRule { rule_index, leaves } => {
+                let ctx_all = self.schemas.grammar.context_all_type(*rule_index);
+                let idx = leaves[0];
+                format!(
+                    "__children[{idx}].as_rule_context::<__parser::{ctx_all}<'i, 'p>>().expect(\"rule slot\")"
+                )
+            }
+            SlotCapture::SingleToken { leaves } => {
+                let idx = leaves[0];
+                format!("__children[{idx}].as_terminal_node().expect(\"token slot\").symbol")
+            }
+            SlotCapture::SingleRuleUnion { entries } => {
+                let (rule_index, callee_id, leaves) = &entries[0];
+                let ctx_all = self.schemas.grammar.context_all_type(*rule_index);
+                let fn_name = &self.ir.rule_fn_names[callee_id.0];
+                let q = if self.ir.rules[callee_id.0].fallible {
+                    "?"
+                } else {
+                    ""
+                };
+                let idx = leaves[0];
+                format!(
+                    "{fn_name}(ctx, __children[{idx}].as_rule_context::<__parser::{ctx_all}<'i, 'p>>().expect(\"rule slot\")){q}"
+                )
+            }
+            SlotCapture::ListRule { rule_index, leaves } => {
+                let ctx_all = self.schemas.grammar.context_all_type(*rule_index);
+                let mut out = format!(
+                    "{{ let mut __v: std::vec::Vec<&'p __parser::{ctx_all}<'i, 'p>> = std::vec::Vec::with_capacity({}); ",
+                    leaves.len()
+                );
+                for &idx in leaves {
+                    write!(
                         out,
-                        "let {var} = __children[{idx}].as_rule_context::<__parser::{ctx_all}<'i, 'p>>().expect(\"rule slot\");"
+                        "__v.push(__children[{idx}].as_rule_context::<__parser::{ctx_all}<'i, 'p>>().expect(\"rule slot\")); "
                     )
                     .unwrap();
                 }
-                SlotCapture::SingleToken { leaves } => {
-                    let idx = leaves[0];
-                    writeln!(
-                        out,
-                        "let {var} = __children[{idx}].as_terminal_node().expect(\"token slot\").symbol;"
-                    )
-                    .unwrap();
-                }
-                SlotCapture::ListRule { rule_index, leaves } => {
-                    let ctx_all = self.schemas.grammar.context_all_type(*rule_index);
-                    writeln!(
-                        out,
-                        "let mut {var}: std::vec::Vec<&'p __parser::{ctx_all}<'i, 'p>> = std::vec::Vec::new();"
-                    )
-                    .unwrap();
-                    for &idx in leaves {
-                        writeln!(
-                            out,
-                            "{var}.push(__children[{idx}].as_rule_context::<__parser::{ctx_all}<'i, 'p>>().expect(\"rule slot\"));"
-                        )
-                        .unwrap();
+                out.push_str("__v }");
+                out
+            }
+            SlotCapture::ListRuleUnion { entries } => {
+                let rty = rust_ty(ty, self.schemas);
+                let is_cst = matches!(ty, Ty::List(inner) if ty_needs_parse_lifetime(inner));
+                let init = if is_cst {
+                    "std::vec::Vec::new()"
+                } else {
+                    "bumpalo::collections::Vec::new_in(ctx.bump())"
+                };
+                let mut pairs: Vec<(usize, usize, crate::sema::types::RuleId)> = Vec::new();
+                for (rule_index, callee_id, leaves) in entries {
+                    for &l in leaves {
+                        pairs.push((l, *rule_index, *callee_id));
                     }
                 }
-                SlotCapture::ListToken { leaves } => {
-                    writeln!(
-                        out,
-                        "let mut {var}: std::vec::Vec<&'p dbt_antlr_runtime::token::CommonToken<'i>> = std::vec::Vec::new();"
-                    )
-                    .unwrap();
-                    for &idx in leaves {
-                        writeln!(
-                            out,
-                            "{var}.push(__children[{idx}].as_terminal_node().expect(\"token slot\").symbol);"
-                        )
-                        .unwrap();
-                    }
-                }
-                SlotCapture::OptionalRule { rule_index, leaves } => {
-                    let ctx_all = self.schemas.grammar.context_all_type(*rule_index);
-                    let idx = leaves[0];
-                    writeln!(
-                        out,
-                        "let {var} = Some(__children[{idx}].as_rule_context::<__parser::{ctx_all}<'i, 'p>>().expect(\"rule slot\"));"
-                    )
-                    .unwrap();
-                }
-                SlotCapture::OptionalToken { leaves } => {
-                    let idx = leaves[0];
-                    writeln!(
-                        out,
-                        "let {var} = Some(__children[{idx}].as_terminal_node().expect(\"token slot\").symbol);"
-                    )
-                    .unwrap();
-                }
-                SlotCapture::PresenceGroup { .. } => {
-                    if slot.ty == Ty::Unit {
-                        writeln!(out, "let {var} = ();").unwrap();
+                pairs.sort_by_key(|(l, _, _)| *l);
+                let mut out = format!("{{ let mut __v: {rty} = {init}; ");
+                for (idx, rule_index, callee_id) in pairs {
+                    let ctx_all = self.schemas.grammar.context_all_type(rule_index);
+                    let fn_name = &self.ir.rule_fn_names[callee_id.0];
+                    let q = if self.ir.rules[callee_id.0].fallible {
+                        "?"
                     } else {
-                        writeln!(out, "let {var} = Some(());").unwrap();
+                        ""
+                    };
+                    write!(
+                        out,
+                        "__v.push({fn_name}(ctx, __children[{idx}].as_rule_context::<__parser::{ctx_all}<'i, 'p>>().expect(\"rule slot\")){q}); "
+                    )
+                    .unwrap();
+                }
+                out.push_str("__v }");
+                out
+            }
+            SlotCapture::ListToken { leaves } => {
+                let mut out = format!(
+                    "{{ let mut __v: std::vec::Vec<&'p dbt_antlr_runtime::token::CommonToken<'i>> = std::vec::Vec::with_capacity({}); ",
+                    leaves.len()
+                );
+                for &idx in leaves {
+                    write!(
+                        out,
+                        "__v.push(__children[{idx}].as_terminal_node().expect(\"token slot\").symbol); "
+                    )
+                    .unwrap();
+                }
+                out.push_str("__v }");
+                out
+            }
+            SlotCapture::OptionalRule { rule_index, leaves } => {
+                let ctx_all = self.schemas.grammar.context_all_type(*rule_index);
+                let idx = leaves[0];
+                format!(
+                    "Some(__children[{idx}].as_rule_context::<__parser::{ctx_all}<'i, 'p>>().expect(\"rule slot\"))"
+                )
+            }
+            SlotCapture::OptionalRuleUnion { entries } => {
+                let (rule_index, callee_id, leaves) = &entries[0];
+                let ctx_all = self.schemas.grammar.context_all_type(*rule_index);
+                let fn_name = &self.ir.rule_fn_names[callee_id.0];
+                let q = if self.ir.rules[callee_id.0].fallible {
+                    "?"
+                } else {
+                    ""
+                };
+                let idx = leaves[0];
+                format!(
+                    "Some({fn_name}(ctx, __children[{idx}].as_rule_context::<__parser::{ctx_all}<'i, 'p>>().expect(\"rule slot\")){q})"
+                )
+            }
+            SlotCapture::OptionalToken { leaves } => {
+                let idx = leaves[0];
+                format!("Some(__children[{idx}].as_terminal_node().expect(\"token slot\").symbol)")
+            }
+            SlotCapture::PresenceGroup { .. } => {
+                if *ty == Ty::Unit {
+                    "()".to_owned()
+                } else {
+                    "Some(())".to_owned()
+                }
+            }
+            SlotCapture::TupleGroup { card, fields, .. } => {
+                let parts: Vec<String> = fields
+                    .iter()
+                    .map(|f| self.emit_direct_index_slot_expr(&f.ty, &f.capture))
+                    .collect();
+                let elem = if parts.len() == 1 {
+                    parts[0].clone()
+                } else {
+                    format!("({})", parts.join(", "))
+                };
+                match card {
+                    GroupCard::One => elem,
+                    GroupCard::Optional => format!("Some({elem})"),
+                    GroupCard::List => {
+                        let is_cst =
+                            matches!(ty, Ty::List(inner) if ty_needs_parse_lifetime(inner));
+                        if is_cst {
+                            format!("vec![{elem}]")
+                        } else {
+                            format!(
+                                "{{ let mut __v = bumpalo::collections::Vec::with_capacity_in(1, ctx.bump()); __v.push({elem}); __v }}"
+                            )
+                        }
                     }
                 }
             }
         }
-        out
     }
 
     fn emit_single_pass_cursor(
@@ -565,93 +647,166 @@ impl<'a> RustEmitter<'a> {
         let mut out = String::new();
         for slot in slots {
             let var = escape_ident(&slot.name);
-            match &slot.capture {
-                SlotCapture::SingleRule { rule_index, .. }
-                | SlotCapture::OptionalRule { rule_index, .. } => {
-                    let ctx_all = self.schemas.grammar.context_all_type(*rule_index);
-                    writeln!(
-                        out,
-                        "let mut {var}: Option<&'p __parser::{ctx_all}<'i, 'p>> = None;"
-                    )
-                    .unwrap();
+            self.emit_one_slot_init(&var, &slot.ty, &slot.capture, &mut out);
+        }
+        out
+    }
+
+    fn emit_one_slot_init(&self, var: &str, ty: &Ty, capture: &SlotCapture, out: &mut String) {
+        match capture {
+            SlotCapture::SingleRule { rule_index, .. }
+            | SlotCapture::OptionalRule { rule_index, .. } => {
+                let ctx_all = self.schemas.grammar.context_all_type(*rule_index);
+                writeln!(
+                    out,
+                    "let mut {var}: Option<&'p __parser::{ctx_all}<'i, 'p>> = None;"
+                )
+                .unwrap();
+            }
+            SlotCapture::ListRule { rule_index, .. } => {
+                let ctx_all = self.schemas.grammar.context_all_type(*rule_index);
+                writeln!(
+                    out,
+                    "let mut {var}: std::vec::Vec<&'p __parser::{ctx_all}<'i, 'p>> = std::vec::Vec::new();"
+                )
+                .unwrap();
+            }
+            SlotCapture::SingleRuleUnion { .. } | SlotCapture::OptionalRuleUnion { .. } => {
+                let base_ty = match ty {
+                    Ty::Option(inner) => inner.as_ref(),
+                    other => other,
+                };
+                let rty = rust_ty(base_ty, self.schemas);
+                writeln!(out, "let mut {var}: Option<{rty}> = None;").unwrap();
+            }
+            SlotCapture::ListRuleUnion { .. } => {
+                let rty = rust_ty(ty, self.schemas);
+                let is_cst = matches!(ty, Ty::List(inner) if ty_needs_parse_lifetime(inner));
+                let init = if is_cst {
+                    "std::vec::Vec::new()"
+                } else {
+                    "bumpalo::collections::Vec::new_in(ctx.bump())"
+                };
+                writeln!(out, "let mut {var}: {rty} = {init};").unwrap();
+            }
+            SlotCapture::SingleToken { .. } | SlotCapture::OptionalToken { .. } => {
+                writeln!(
+                    out,
+                    "let mut {var}: Option<&'p dbt_antlr_runtime::token::CommonToken<'i>> = None;"
+                )
+                .unwrap();
+            }
+            SlotCapture::ListToken { .. } => {
+                writeln!(
+                    out,
+                    "let mut {var}: std::vec::Vec<&'p dbt_antlr_runtime::token::CommonToken<'i>> = std::vec::Vec::new();"
+                )
+                .unwrap();
+            }
+            SlotCapture::PresenceGroup { .. } => {
+                writeln!(out, "let mut {var}: Option<()> = None;").unwrap();
+            }
+            SlotCapture::TupleGroup { card, fields, .. } => {
+                if *card == GroupCard::List {
+                    let rty = rust_ty(ty, self.schemas);
+                    let is_cst = matches!(ty, Ty::List(inner) if ty_needs_parse_lifetime(inner));
+                    let init = if is_cst {
+                        "std::vec::Vec::new()"
+                    } else {
+                        "bumpalo::collections::Vec::new_in(ctx.bump())"
+                    };
+                    writeln!(out, "let mut {var}: {rty} = {init};").unwrap();
+                    writeln!(out, "let mut __{var}_prev: usize = usize::MAX;").unwrap();
                 }
-                SlotCapture::ListRule { rule_index, .. } => {
-                    let ctx_all = self.schemas.grammar.context_all_type(*rule_index);
-                    writeln!(
-                        out,
-                        "let mut {var}: std::vec::Vec<&'p __parser::{ctx_all}<'i, 'p>> = std::vec::Vec::new();"
-                    )
-                    .unwrap();
-                }
-                SlotCapture::SingleToken { .. } | SlotCapture::OptionalToken { .. } => {
-                    writeln!(
-                        out,
-                        "let mut {var}: Option<&'p dbt_antlr_runtime::token::CommonToken<'i>> = None;"
-                    )
-                    .unwrap();
-                }
-                SlotCapture::ListToken { .. } => {
-                    writeln!(
-                        out,
-                        "let mut {var}: std::vec::Vec<&'p dbt_antlr_runtime::token::CommonToken<'i>> = std::vec::Vec::new();"
-                    )
-                    .unwrap();
-                }
-                SlotCapture::PresenceGroup { .. } => {
-                    writeln!(out, "let mut {var}: Option<()> = None;").unwrap();
+                writeln!(out, "let mut __{var}_active: bool = false;").unwrap();
+                for (i, f) in fields.iter().enumerate() {
+                    let fvar = format!("__{var}_f{i}");
+                    self.emit_one_slot_init(&fvar, &f.ty, &f.capture, out);
                 }
             }
         }
-        out
+    }
+
+    fn emit_tuple_group_take_expr(&self, var: &str, fields: &[BoundSlot]) -> String {
+        let mut parts = Vec::with_capacity(fields.len());
+        for (i, f) in fields.iter().enumerate() {
+            let fvar = format!("__{var}_f{i}");
+            let expr = match &f.capture {
+                SlotCapture::SingleRule { .. }
+                | SlotCapture::SingleToken { .. }
+                | SlotCapture::SingleRuleUnion { .. } => {
+                    format!(
+                        "{fvar}.take().expect(\"required group field `{}`\")",
+                        f.name
+                    )
+                }
+                SlotCapture::OptionalRule { .. }
+                | SlotCapture::OptionalToken { .. }
+                | SlotCapture::OptionalRuleUnion { .. } => format!("{fvar}.take()"),
+                SlotCapture::ListRule { .. } | SlotCapture::ListToken { .. } => {
+                    format!("std::mem::take(&mut {fvar})")
+                }
+                SlotCapture::ListRuleUnion { .. } => {
+                    let is_cst = matches!(&f.ty, Ty::List(inner) if ty_needs_parse_lifetime(inner));
+                    if is_cst {
+                        format!("std::mem::take(&mut {fvar})")
+                    } else {
+                        format!(
+                            "std::mem::replace(&mut {fvar}, bumpalo::collections::Vec::new_in(ctx.bump()))"
+                        )
+                    }
+                }
+                SlotCapture::PresenceGroup { .. } => {
+                    if f.ty == Ty::Unit {
+                        format!("{{ {fvar} = None; () }}")
+                    } else {
+                        format!("{fvar}.take()")
+                    }
+                }
+                SlotCapture::TupleGroup {
+                    card,
+                    fields: sub_fields,
+                    ..
+                } => {
+                    let sub_take = self.emit_tuple_group_take_expr(&fvar, sub_fields);
+                    match card {
+                        GroupCard::One => {
+                            format!("{{ __{fvar}_active = false; {sub_take} }}")
+                        }
+                        GroupCard::Optional => {
+                            format!(
+                                "if __{fvar}_active {{ __{fvar}_active = false; Some({sub_take}) }} else {{ None }}"
+                            )
+                        }
+                        GroupCard::List => {
+                            let is_cst =
+                                matches!(&f.ty, Ty::List(inner) if ty_needs_parse_lifetime(inner));
+                            let empty = if is_cst {
+                                "std::vec::Vec::new()"
+                            } else {
+                                "bumpalo::collections::Vec::new_in(ctx.bump())"
+                            };
+                            format!(
+                                "{{ if __{fvar}_active {{ {fvar}.push({sub_take}); __{fvar}_active = false; __{fvar}_prev = usize::MAX; }} std::mem::replace(&mut {fvar}, {empty}) }}"
+                            )
+                        }
+                    }
+                }
+            };
+            parts.push(expr);
+        }
+        if parts.len() == 1 {
+            parts.into_iter().next().expect("len 1")
+        } else {
+            format!("({})", parts.join(", "))
+        }
     }
 
     fn emit_leaf_capture_arms(&self, slots: &[BoundSlot]) -> String {
         let mut by_leaf: BTreeMap<usize, Vec<String>> = BTreeMap::new();
         for slot in slots {
             let var = escape_ident(&slot.name);
-            match &slot.capture {
-                SlotCapture::SingleRule { rule_index, leaves }
-                | SlotCapture::OptionalRule { rule_index, leaves } => {
-                    let ctx_all = self.schemas.grammar.context_all_type(*rule_index);
-                    let stmt = format!(
-                        "{var} = Some(__ch.as_rule_context::<__parser::{ctx_all}<'i, 'p>>().expect(\"rule slot\"));"
-                    );
-                    for &l in leaves {
-                        by_leaf.entry(l).or_default().push(stmt.clone());
-                    }
-                }
-                SlotCapture::ListRule { rule_index, leaves } => {
-                    let ctx_all = self.schemas.grammar.context_all_type(*rule_index);
-                    let stmt = format!(
-                        "{var}.push(__ch.as_rule_context::<__parser::{ctx_all}<'i, 'p>>().expect(\"rule slot\"));"
-                    );
-                    for &l in leaves {
-                        by_leaf.entry(l).or_default().push(stmt.clone());
-                    }
-                }
-                SlotCapture::SingleToken { leaves } | SlotCapture::OptionalToken { leaves } => {
-                    let stmt = format!(
-                        "{var} = Some(__ch.as_terminal_node().expect(\"token slot\").symbol);"
-                    );
-                    for &l in leaves {
-                        by_leaf.entry(l).or_default().push(stmt.clone());
-                    }
-                }
-                SlotCapture::ListToken { leaves } => {
-                    let stmt = format!(
-                        "{var}.push(__ch.as_terminal_node().expect(\"token slot\").symbol);"
-                    );
-                    for &l in leaves {
-                        by_leaf.entry(l).or_default().push(stmt.clone());
-                    }
-                }
-                SlotCapture::PresenceGroup { trigger_leaves } => {
-                    let stmt = format!("{var} = Some(());");
-                    for &l in trigger_leaves {
-                        by_leaf.entry(l).or_default().push(stmt.clone());
-                    }
-                }
-            }
+            self.collect_slot_leaf_stmts(&var, &slot.capture, &mut by_leaf);
         }
 
         let mut out = String::from("match __pos {\n");
@@ -662,12 +817,140 @@ impl<'a> RustEmitter<'a> {
         out
     }
 
+    fn collect_slot_leaf_stmts(
+        &self,
+        var: &str,
+        capture: &SlotCapture,
+        by_leaf: &mut BTreeMap<usize, Vec<String>>,
+    ) {
+        match capture {
+            SlotCapture::SingleRule { rule_index, leaves }
+            | SlotCapture::OptionalRule { rule_index, leaves } => {
+                let ctx_all = self.schemas.grammar.context_all_type(*rule_index);
+                let stmt = format!(
+                    "{var} = Some(__ch.as_rule_context::<__parser::{ctx_all}<'i, 'p>>().expect(\"rule slot\"));"
+                );
+                for &l in leaves {
+                    by_leaf.entry(l).or_default().push(stmt.clone());
+                }
+            }
+            SlotCapture::ListRule { rule_index, leaves } => {
+                let ctx_all = self.schemas.grammar.context_all_type(*rule_index);
+                let stmt = format!(
+                    "{var}.push(__ch.as_rule_context::<__parser::{ctx_all}<'i, 'p>>().expect(\"rule slot\"));"
+                );
+                for &l in leaves {
+                    by_leaf.entry(l).or_default().push(stmt.clone());
+                }
+            }
+            SlotCapture::SingleRuleUnion { entries }
+            | SlotCapture::OptionalRuleUnion { entries } => {
+                for (rule_index, callee_id, leaves) in entries {
+                    let ctx_all = self.schemas.grammar.context_all_type(*rule_index);
+                    let fn_name = &self.ir.rule_fn_names[callee_id.0];
+                    let q = if self.ir.rules[callee_id.0].fallible {
+                        "?"
+                    } else {
+                        ""
+                    };
+                    let stmt = format!(
+                        "{var} = Some({fn_name}(ctx, __ch.as_rule_context::<__parser::{ctx_all}<'i, 'p>>().expect(\"rule slot\")){q});"
+                    );
+                    for &l in leaves {
+                        by_leaf.entry(l).or_default().push(stmt.clone());
+                    }
+                }
+            }
+            SlotCapture::ListRuleUnion { entries } => {
+                for (rule_index, callee_id, leaves) in entries {
+                    let ctx_all = self.schemas.grammar.context_all_type(*rule_index);
+                    let fn_name = &self.ir.rule_fn_names[callee_id.0];
+                    let q = if self.ir.rules[callee_id.0].fallible {
+                        "?"
+                    } else {
+                        ""
+                    };
+                    let stmt = format!(
+                        "{var}.push({fn_name}(ctx, __ch.as_rule_context::<__parser::{ctx_all}<'i, 'p>>().expect(\"rule slot\")){q});"
+                    );
+                    for &l in leaves {
+                        by_leaf.entry(l).or_default().push(stmt.clone());
+                    }
+                }
+            }
+            SlotCapture::SingleToken { leaves } | SlotCapture::OptionalToken { leaves } => {
+                let stmt =
+                    format!("{var} = Some(__ch.as_terminal_node().expect(\"token slot\").symbol);");
+                for &l in leaves {
+                    by_leaf.entry(l).or_default().push(stmt.clone());
+                }
+            }
+            SlotCapture::ListToken { leaves } => {
+                let stmt =
+                    format!("{var}.push(__ch.as_terminal_node().expect(\"token slot\").symbol);");
+                for &l in leaves {
+                    by_leaf.entry(l).or_default().push(stmt.clone());
+                }
+            }
+            SlotCapture::PresenceGroup { trigger_leaves } => {
+                let stmt = format!("{var} = Some(());");
+                for &l in trigger_leaves {
+                    by_leaf.entry(l).or_default().push(stmt.clone());
+                }
+            }
+            SlotCapture::TupleGroup {
+                card,
+                leaf_start,
+                leaf_end,
+                internal_follow,
+                fields,
+                ..
+            } => {
+                let take_expr = if *card == GroupCard::List {
+                    Some(self.emit_tuple_group_take_expr(var, fields))
+                } else {
+                    None
+                };
+                for pos in *leaf_start..*leaf_end {
+                    let preamble = if let Some(take) = &take_expr {
+                        let internal_preds: Vec<usize> = internal_follow
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(off, outs)| {
+                                outs.contains(&pos).then_some(*leaf_start + off)
+                            })
+                            .collect();
+                        if internal_preds.is_empty() {
+                            format!(
+                                "if __{var}_active {{ {var}.push({take}); }} __{var}_active = true; __{var}_prev = {pos};"
+                            )
+                        } else {
+                            let pat = format_usize_or_ranges(&internal_preds);
+                            format!(
+                                "if __{var}_active && !matches!(__{var}_prev, {pat}) {{ {var}.push({take}); }} __{var}_active = true; __{var}_prev = {pos};"
+                            )
+                        }
+                    } else {
+                        format!("__{var}_active = true;")
+                    };
+                    by_leaf.entry(pos).or_default().push(preamble);
+                }
+                for (i, f) in fields.iter().enumerate() {
+                    let fvar = format!("__{var}_f{i}");
+                    self.collect_slot_leaf_stmts(&fvar, &f.capture, by_leaf);
+                }
+            }
+        }
+    }
+
     fn emit_slot_unwraps(&self, slots: &[BoundSlot]) -> String {
         let mut out = String::new();
         for slot in slots {
             let var = escape_ident(&slot.name);
             match &slot.capture {
-                SlotCapture::SingleRule { .. } | SlotCapture::SingleToken { .. } => {
+                SlotCapture::SingleRule { .. }
+                | SlotCapture::SingleToken { .. }
+                | SlotCapture::SingleRuleUnion { .. } => {
                     writeln!(
                         out,
                         "let {var} = {var}.expect(\"required EBNF binding `{}`\");",
@@ -677,6 +960,24 @@ impl<'a> RustEmitter<'a> {
                 }
                 SlotCapture::PresenceGroup { .. } if slot.ty == Ty::Unit => {
                     writeln!(out, "let {var} = ();").unwrap();
+                }
+                SlotCapture::TupleGroup { card, fields, .. } => {
+                    let take = self.emit_tuple_group_take_expr(&var, fields);
+                    match card {
+                        GroupCard::List => {
+                            writeln!(out, "if __{var}_active {{ {var}.push({take}); }}").unwrap();
+                        }
+                        GroupCard::Optional => {
+                            writeln!(
+                                out,
+                                "let {var} = if __{var}_active {{ Some({take}) }} else {{ None }};"
+                            )
+                            .unwrap();
+                        }
+                        GroupCard::One => {
+                            writeln!(out, "let {var} = {take};").unwrap();
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -750,6 +1051,7 @@ impl<'a> RustEmitter<'a> {
                 format!("match {val} {{ Some({tmp}) => Some({mapped}), None => None }}")
             }
             Coercion::MapList(inner) => {
+                let src_var = self.fresh("src");
                 let vec_var = self.fresh("vec");
                 let item_var = self.fresh("item");
                 let elem_target = match target_ty {
@@ -758,12 +1060,14 @@ impl<'a> RustEmitter<'a> {
                 };
                 let mapped = self.apply_coercion(inner, &item_var, elem_target);
                 let init_vec = if ty_needs_parse_lifetime(elem_target) {
-                    "std::vec::Vec::new()"
+                    format!("std::vec::Vec::with_capacity({src_var}.len())")
                 } else {
-                    "bumpalo::collections::Vec::new_in(ctx.bump())"
+                    format!(
+                        "bumpalo::collections::Vec::with_capacity_in({src_var}.len(), ctx.bump())"
+                    )
                 };
                 format!(
-                    "{{ let mut {vec_var} = {init_vec}; for {item_var} in {val} {{ {vec_var}.push({mapped}); }} {vec_var} }}"
+                    "{{ let {src_var} = {val}; let mut {vec_var} = {init_vec}; for {item_var} in {src_var} {{ {vec_var}.push({mapped}); }} {vec_var} }}"
                 )
             }
             Coercion::MapTuple(cs) => {
@@ -845,6 +1149,16 @@ impl<'a> RustEmitter<'a> {
                 fields,
                 defaults,
             } => self.emit_asdl_ctor(target, fields, defaults),
+            TypedExprKind::StructUpdate {
+                target,
+                base,
+                fields,
+            } => self.emit_struct_update(target, base, fields),
+            TypedExprKind::SumAttrUpdate {
+                type_name,
+                base,
+                fields,
+            } => self.emit_sum_attr_update(type_name, base, fields),
             TypedExprKind::ListLit(elems) => {
                 let elem_ty = match &expr.ty {
                     Ty::List(inner) => Some(inner.as_ref()),
@@ -855,14 +1169,21 @@ impl<'a> RustEmitter<'a> {
                     .filter(|t| !t.contains_any_never())
                     .map(|t| format!("::<{}>", rust_ty(t, self.schemas)))
                     .unwrap_or_default();
-                let init = if is_cst {
-                    format!("std::vec::Vec{typed_suffix}::new()")
-                } else {
-                    format!("bumpalo::collections::Vec{typed_suffix}::new_in(ctx.bump())")
-                };
                 if elems.is_empty() {
-                    return init;
+                    return if is_cst {
+                        format!("std::vec::Vec{typed_suffix}::new()")
+                    } else {
+                        format!("bumpalo::collections::Vec{typed_suffix}::new_in(ctx.bump())")
+                    };
                 }
+                let cap = elems.len();
+                let init = if is_cst {
+                    format!("std::vec::Vec{typed_suffix}::with_capacity({cap})")
+                } else {
+                    format!(
+                        "bumpalo::collections::Vec{typed_suffix}::with_capacity_in({cap}, ctx.bump())"
+                    )
+                };
                 let vec_var = self.fresh("list");
                 let mut out = format!("{{ let mut {vec_var} = {init}; ");
                 for e in elems {
@@ -901,6 +1222,31 @@ impl<'a> RustEmitter<'a> {
                 item_pat,
                 body,
             } => self.emit_map_list(iter, item_pat, body, &expr.ty),
+            TypedExprKind::FlatMapList {
+                iter,
+                item_pat,
+                body,
+            } => self.emit_flat_map_list(iter, item_pat, body, &expr.ty),
+            TypedExprKind::OptionMap {
+                receiver,
+                param_pat,
+                body,
+            } => {
+                let recv_s = self.emit_expr(receiver);
+                let body_s = self.emit_expr(body);
+                let pat_s = emit_closure_pat(param_pat);
+                format!("match {recv_s} {{ Some({pat_s}) => Some({body_s}), None => None }}")
+            }
+            TypedExprKind::OptionAndThen {
+                receiver,
+                param_pat,
+                body,
+            } => {
+                let recv_s = self.emit_expr(receiver);
+                let body_s = self.emit_expr(body);
+                let pat_s = emit_closure_pat(param_pat);
+                format!("match {recv_s} {{ Some({pat_s}) => {body_s}, None => None }}")
+            }
             TypedExprKind::ExternCall { fn_id, args } => {
                 let sig = &self.ir.extern_fns[fn_id.0];
                 let rendered_args: Vec<String> = args.iter().map(|a| self.emit_expr(a)).collect();
@@ -911,11 +1257,31 @@ impl<'a> RustEmitter<'a> {
                     rendered_args.join(", ")
                 )
             }
+            TypedExprKind::LocalFnCall { fn_id, args } => {
+                let lf = &self.ir.local_fns[fn_id.0];
+                let q = if lf.fallible { "?" } else { "" };
+                let mut call_args = vec!["ctx".to_owned(), "__cur_node".to_owned()];
+                for a in args {
+                    call_args.push(self.emit_expr(a));
+                }
+                format!("__fn_{}({}){q}", lf.name, call_args.join(", "))
+            }
             TypedExprKind::MethodCall {
                 receiver,
                 method,
                 args,
             } => self.emit_method_call(receiver, *method, args),
+            TypedExprKind::FieldAccess {
+                receiver,
+                field,
+                is_compound_sum,
+            } => self.emit_field_access(receiver, field, *is_compound_sum, &expr.ty),
+            TypedExprKind::TupleIndex { receiver, index } => {
+                let r = self.fresh("tup");
+                let recv_s = self.emit_expr(receiver);
+                let cloned = self.clone_from_ref(&format!("&({r}).{index}"), &expr.ty);
+                format!("{{ let {r} = &({recv_s}); {cloned} }}")
+            }
             TypedExprKind::LowerCall {
                 rule_id,
                 target,
@@ -967,11 +1333,15 @@ impl<'a> RustEmitter<'a> {
                 );
                 format!("'{lbl}: {{ let {sv} = &({scrut_s}); {check} false }}")
             }
-            TypedExprKind::Binary { op, left, right } => self.emit_binary(*op, left, right),
+            TypedExprKind::Binary { op, left, right } => {
+                self.emit_binary(*op, left, right, &expr.ty)
+            }
             TypedExprKind::Unary { op, operand } => match op {
                 UnaryOp::Not => format!("!({})", self.emit_expr(operand)),
             },
-            TypedExprKind::Match { scrutinee, arms } => self.emit_value_match(scrutinee, arms),
+            TypedExprKind::Match {
+                scrutinee, arms, ..
+            } => self.emit_value_match(scrutinee, arms),
             TypedExprKind::CstMatch {
                 scrutinee,
                 grammar_rule_index,
@@ -1014,15 +1384,19 @@ impl<'a> RustEmitter<'a> {
     fn emit_zip(&mut self, a: &TypedExpr, b: &TypedExpr, result_ty: &Ty) -> String {
         let va = self.emit_expr(a);
         let vb = self.emit_expr(b);
+        let va_v = self.fresh("za");
+        let vb_v = self.fresh("zb");
         let out_var = self.fresh("zip");
         let is_cst = matches!(result_ty, Ty::List(inner) if ty_needs_parse_lifetime(inner));
         let init = if is_cst {
-            "std::vec::Vec::new()"
+            format!("std::vec::Vec::with_capacity(std::cmp::min({va_v}.len(), {vb_v}.len()))")
         } else {
-            "bumpalo::collections::Vec::new_in(ctx.bump())"
+            format!(
+                "bumpalo::collections::Vec::with_capacity_in(std::cmp::min({va_v}.len(), {vb_v}.len()), ctx.bump())"
+            )
         };
         format!(
-            "{{ let mut {out_var} = {init}; for __pair in ({va}).into_iter().zip(({vb}).into_iter()) {{ {out_var}.push(__pair); }} {out_var} }}"
+            "{{ let {va_v} = {va}; let {vb_v} = {vb}; let mut {out_var} = {init}; for __pair in {va_v}.into_iter().zip({vb_v}.into_iter()) {{ {out_var}.push(__pair); }} {out_var} }}"
         )
     }
 
@@ -1055,17 +1429,77 @@ impl<'a> RustEmitter<'a> {
     ) -> String {
         let iter_s = self.emit_expr(iter);
         let body_s = self.emit_expr(body);
+        let src_v = self.fresh("src");
         let out_v = self.fresh("map");
         let item_v = self.fresh("it");
         let item_p = emit_closure_pat(item_pat);
-        let is_cst = matches!(result_ty, Ty::List(inner) if ty_needs_parse_lifetime(inner));
+        let elem_ty = match result_ty {
+            Ty::List(inner) => Some(inner.as_ref()),
+            _ => None,
+        };
+        let is_cst = elem_ty.is_some_and(ty_needs_parse_lifetime);
+        let typed_suffix = elem_ty
+            .filter(|t| !t.contains_any_never())
+            .map(|t| format!("::<{}>", rust_ty(t, self.schemas)))
+            .unwrap_or_default();
         let init = if is_cst {
-            "std::vec::Vec::new()"
+            format!("std::vec::Vec{typed_suffix}::with_capacity({src_v}.len())")
         } else {
-            "bumpalo::collections::Vec::new_in(ctx.bump())"
+            format!(
+                "bumpalo::collections::Vec{typed_suffix}::with_capacity_in({src_v}.len(), ctx.bump())"
+            )
+        };
+        let src_ty_ann = if !iter.coerced_ty.contains_any_never() {
+            format!(": {}", rust_ty(&iter.coerced_ty, self.schemas))
+        } else {
+            String::new()
         };
         format!(
-            "{{ let mut {out_v} = {init}; for {item_v} in {iter_s} {{ let {item_p} = {item_v}; {out_v}.push({body_s}); }} {out_v} }}"
+            "{{ let {src_v}{src_ty_ann} = {iter_s}; let mut {out_v} = {init}; for {item_v} in {src_v} {{ let {item_p} = {item_v}; {out_v}.push({body_s}); }} {out_v} }}"
+        )
+    }
+
+    fn emit_flat_map_list(
+        &mut self,
+        iter: &TypedExpr,
+        item_pat: &TypedClosurePat,
+        body: &TypedExpr,
+        result_ty: &Ty,
+    ) -> String {
+        let iter_s = self.emit_expr(iter);
+        let body_s = self.emit_expr(body);
+        let src_v = self.fresh("src");
+        let out_v = self.fresh("fmap");
+        let item_v = self.fresh("it");
+        let item_p = emit_closure_pat(item_pat);
+        let elem_ty = match result_ty {
+            Ty::List(inner) => Some(inner.as_ref()),
+            _ => None,
+        };
+        let is_cst = elem_ty.is_some_and(ty_needs_parse_lifetime);
+        let typed_suffix = elem_ty
+            .filter(|t| !t.contains_any_never())
+            .map(|t| format!("::<{}>", rust_ty(t, self.schemas)))
+            .unwrap_or_default();
+        let init = if is_cst {
+            format!("std::vec::Vec{typed_suffix}::with_capacity({src_v}.len())")
+        } else {
+            format!(
+                "bumpalo::collections::Vec{typed_suffix}::with_capacity_in({src_v}.len(), ctx.bump())"
+            )
+        };
+        let src_ty_ann = if !iter.coerced_ty.contains_any_never() {
+            format!(": {}", rust_ty(&iter.coerced_ty, self.schemas))
+        } else {
+            String::new()
+        };
+        let push_stmt = if matches!(body.coerced_ty, Ty::Never) {
+            format!("{body_s};")
+        } else {
+            format!("{out_v}.extend({body_s});")
+        };
+        format!(
+            "{{ let {src_v}{src_ty_ann} = {iter_s}; let mut {out_v} = {init}; for {item_v} in {src_v} {{ let {item_p} = {item_v}; {push_stmt} }} {out_v} }}"
         )
     }
 
@@ -1110,6 +1544,136 @@ impl<'a> RustEmitter<'a> {
         }
     }
 
+    fn emit_struct_update(
+        &mut self,
+        target: &crate::schemas::CtorTarget,
+        base: &TypedExpr,
+        fields: &[(String, TypedExpr)],
+    ) -> String {
+        let info = &self.schemas.asdl.layout.types[&target.type_name];
+        let rust_name = info.rust.clone();
+        let is_compound = info.is_compound();
+        let all_fields = self.schemas.asdl.fields_of(target);
+
+        let mut out = String::from("{ ");
+        let mut overrides: BTreeMap<&str, String> = BTreeMap::new();
+        for (fname, val) in fields {
+            let v = self.fresh("upd");
+            let ev = self.emit_expr(val);
+            write!(out, "let {v} = {ev}; ").unwrap();
+            overrides.insert(fname.as_str(), v);
+        }
+
+        let base_v = self.fresh("base");
+        let base_s = self.emit_expr(base);
+        write!(out, "let {base_v} = &({base_s}); ").unwrap();
+
+        let mut inits = Vec::with_capacity(all_fields.len());
+        for f in &all_fields {
+            let Some(fname) = f.name.as_deref() else {
+                continue;
+            };
+            let rf = rust_field(fname);
+            let rhs = if let Some(ov) = overrides.get(fname) {
+                ov.clone()
+            } else {
+                let fty = asdl_field_ty(f);
+                self.clone_from_ref(&format!("&({base_v}).{rf}"), &fty)
+            };
+            inits.push(format!("{rf}: {rhs}"));
+        }
+
+        let lit = format!("__asdl::{rust_name} {{ {} }}", inits.join(", "));
+        if is_compound {
+            write!(out, "&*ctx.bump().alloc({lit}) }}").unwrap();
+        } else {
+            write!(out, "{lit} }}").unwrap();
+        }
+        out
+    }
+
+    fn emit_sum_attr_update(
+        &mut self,
+        type_name: &str,
+        base: &TypedExpr,
+        fields: &[(String, TypedExpr)],
+    ) -> String {
+        let info = &self.schemas.asdl.layout.types[type_name];
+        let rust_name = info.rust.clone();
+        let mod_name = uncamel(&rust_name);
+        let attrs = info.attributes.clone();
+        let ctors = info.constructors.clone();
+
+        let mut out = String::from("{ ");
+        let mut overrides: BTreeMap<&str, String> = BTreeMap::new();
+        for (fname, val) in fields {
+            let v = self.fresh("upd");
+            let ev = self.emit_expr(val);
+            write!(out, "let {v} = {ev}; ").unwrap();
+            overrides.insert(fname.as_str(), v);
+        }
+
+        let base_v = self.fresh("base");
+        let base_s = self.emit_expr(base);
+        write!(out, "let {base_v} = {base_s}; match {base_v} {{ ").unwrap();
+
+        for ctor in &ctors {
+            let ctor_rust = camel(&ctor.name);
+            let is_unit_variant = attrs.is_empty() && ctor.fields.is_empty();
+            if is_unit_variant {
+                write!(out, "__asdl::{rust_name}::{ctor_rust} => {base_v}, ").unwrap();
+                continue;
+            }
+            let mut inits = Vec::with_capacity(attrs.len() + ctor.fields.len());
+            for f in attrs.iter().chain(ctor.fields.iter()) {
+                let Some(fname) = f.name.as_deref() else {
+                    continue;
+                };
+                let rf = rust_field(fname);
+                let rhs = if let Some(ov) = overrides.get(fname) {
+                    ov.clone()
+                } else {
+                    let fty = asdl_field_ty(f);
+                    self.clone_from_ref(&format!("&(__p).{rf}"), &fty)
+                };
+                inits.push(format!("{rf}: {rhs}"));
+            }
+            write!(
+                out,
+                "__asdl::{rust_name}::{ctor_rust}(__p) => &*ctx.bump().alloc(__asdl::{rust_name}::{ctor_rust}(ctx.bump().alloc(__asdl::{mod_name}::{ctor_rust} {{ {} }}))), ",
+                inits.join(", ")
+            )
+            .unwrap();
+        }
+        write!(out, "}} }}").unwrap();
+        out
+    }
+
+    fn emit_field_access(
+        &mut self,
+        receiver: &TypedExpr,
+        field: &str,
+        is_compound_sum: bool,
+        field_ty: &Ty,
+    ) -> String {
+        let recv_s = self.emit_expr(receiver);
+        let rf = rust_field(field);
+        if is_compound_sum && let Ty::Asdl(type_name) = &receiver.coerced_ty {
+            let info = &self.schemas.asdl.layout.types[type_name];
+            let rust_name = info.rust.clone();
+            let ctors = info.constructors.clone();
+            let mut arms = Vec::with_capacity(ctors.len());
+            for c in &ctors {
+                let cr = camel(&c.name);
+                let val = self.clone_from_ref(&format!("&(__p).{rf}"), field_ty);
+                arms.push(format!("__asdl::{rust_name}::{cr}(__p) => {val}"));
+            }
+            return format!("match {recv_s} {{ {} }}", arms.join(", "));
+        }
+        let r = self.fresh("recv");
+        let cloned = self.clone_from_ref(&format!("&({r}).{rf}"), field_ty);
+        format!("{{ let {r} = &({recv_s}); {cloned} }}")
+    }
     fn emit_field_inits(
         &mut self,
         fields: &[(String, TypedExpr)],
@@ -1177,6 +1741,10 @@ impl<'a> RustEmitter<'a> {
                 let def = self.emit_expr(&args[0]);
                 format!("({recv}).unwrap_or({def})")
             }
+            BuiltinMethod::Flatten => {
+                let v = self.fresh("flat");
+                format!("match {recv} {{ Some({v}) => {v}, None => None }}")
+            }
             BuiltinMethod::Text => match receiver.coerced_ty {
                 Ty::Token | Ty::TokenSet(_) => {
                     format!(
@@ -1192,13 +1760,23 @@ impl<'a> RustEmitter<'a> {
         }
     }
 
-    fn emit_binary(&mut self, op: BinOp, left: &TypedExpr, right: &TypedExpr) -> String {
+    fn emit_binary(
+        &mut self,
+        op: BinOp,
+        left: &TypedExpr,
+        right: &TypedExpr,
+        result_ty: &Ty,
+    ) -> String {
+        if op == BinOp::Concat {
+            return self.emit_concat(left, right, result_ty);
+        }
         let l = self.emit_expr(left);
         let r = self.emit_expr(right);
         match op {
-            BinOp::Concat => {
-                let v = self.fresh("cat");
-                format!("{{ let mut {v} = {l}; {v}.extend({r}); {v} }}")
+            BinOp::Concat => unreachable!(),
+            BinOp::Coalesce => {
+                let v = self.fresh("opt");
+                format!("match {l} {{ Some({v}) => {v}, None => {r} }}")
             }
             BinOp::Or => format!("(({l}) || ({r}))"),
             BinOp::And => format!("(({l}) && ({r}))"),
@@ -1213,6 +1791,274 @@ impl<'a> RustEmitter<'a> {
                 }
             }
         }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn emit_concat(&mut self, left: &TypedExpr, right: &TypedExpr, result_ty: &Ty) -> String {
+        enum ConcatSeg<'b> {
+            Elems(&'b [TypedExpr]),
+            MappedList(&'b TypedExpr, &'b Coercion),
+            MapListExpr {
+                orig: &'b TypedExpr,
+                iter: &'b TypedExpr,
+                item_pat: &'b TypedClosurePat,
+                body: &'b TypedExpr,
+            },
+            List(&'b TypedExpr),
+        }
+
+        fn collect<'b>(expr: &'b TypedExpr, out: &mut Vec<ConcatSeg<'b>>) {
+            if expr.coercion == Coercion::Identity {
+                match &expr.kind {
+                    TypedExprKind::Binary {
+                        op: BinOp::Concat,
+                        left,
+                        right,
+                    } => {
+                        collect(left, out);
+                        collect(right, out);
+                        return;
+                    }
+                    TypedExprKind::ListLit(elems) => {
+                        if !elems.is_empty() {
+                            out.push(ConcatSeg::Elems(elems));
+                        }
+                        return;
+                    }
+                    TypedExprKind::MapList {
+                        iter,
+                        item_pat,
+                        body,
+                    } => {
+                        out.push(ConcatSeg::MapListExpr {
+                            orig: expr,
+                            iter,
+                            item_pat,
+                            body,
+                        });
+                        return;
+                    }
+                    _ => {}
+                }
+            } else if let Coercion::MapList(inner) = &expr.coercion {
+                out.push(ConcatSeg::MappedList(expr, inner));
+                return;
+            }
+            out.push(ConcatSeg::List(expr));
+        }
+
+        let mut segs = Vec::new();
+        collect(left, &mut segs);
+        collect(right, &mut segs);
+
+        let elem_ty = match result_ty {
+            Ty::List(inner) => Some(inner.as_ref()),
+            _ => None,
+        };
+        let is_cst = elem_ty.is_some_and(ty_needs_parse_lifetime);
+        let typed_suffix = elem_ty
+            .filter(|t| !t.contains_any_never())
+            .map(|t| format!("::<{}>", rust_ty(t, self.schemas)))
+            .unwrap_or_default();
+
+        if segs.is_empty() {
+            return if is_cst {
+                format!("std::vec::Vec{typed_suffix}::new()")
+            } else {
+                format!("bumpalo::collections::Vec{typed_suffix}::new_in(ctx.bump())")
+            };
+        }
+
+        if segs.len() == 1 {
+            return match segs[0] {
+                ConcatSeg::List(e)
+                | ConcatSeg::MappedList(e, _)
+                | ConcatSeg::MapListExpr { orig: e, .. } => self.emit_expr(e),
+                ConcatSeg::Elems(elems) => {
+                    let cap = elems.len();
+                    let init = if is_cst {
+                        format!("std::vec::Vec{typed_suffix}::with_capacity({cap})")
+                    } else {
+                        format!(
+                            "bumpalo::collections::Vec{typed_suffix}::with_capacity_in({cap}, ctx.bump())"
+                        )
+                    };
+                    let v = self.fresh("cat");
+                    let mut out = format!("{{ let mut {v} = {init}; ");
+                    for e in elems {
+                        let ev = self.emit_expr(e);
+                        write!(out, "{v}.push({ev}); ").unwrap();
+                    }
+                    write!(out, "{v} }}").unwrap();
+                    out
+                }
+            };
+        }
+
+        if let ConcatSeg::List(first_list) = segs[0] {
+            let v = self.fresh("cat");
+            let first_s = self.emit_expr(first_list);
+            let mut out = format!("{{ let mut {v} = {first_s}; ");
+            for seg in &segs[1..] {
+                match seg {
+                    ConcatSeg::Elems(elems) => {
+                        if elems.len() > 1 {
+                            write!(out, "{v}.reserve({}); ", elems.len()).unwrap();
+                        }
+                        for e in *elems {
+                            let ev = self.emit_expr(e);
+                            write!(out, "{v}.push({ev}); ").unwrap();
+                        }
+                    }
+                    ConcatSeg::MappedList(e, inner) => {
+                        let src_v = self.fresh("src");
+                        let item_v = self.fresh("it");
+                        let raw_s = self.emit_expr_raw(e);
+                        let elem_target = elem_ty.unwrap_or(result_ty);
+                        let mapped = self.apply_coercion(inner, &item_v, elem_target);
+                        write!(
+                            out,
+                            "let {src_v} = {raw_s}; {v}.reserve({src_v}.len()); for {item_v} in {src_v} {{ {v}.push({mapped}); }} "
+                        )
+                        .unwrap();
+                    }
+                    ConcatSeg::MapListExpr {
+                        iter,
+                        item_pat,
+                        body,
+                        ..
+                    } => {
+                        let src_v = self.fresh("src");
+                        let item_v = self.fresh("it");
+                        let iter_s = self.emit_expr(iter);
+                        let body_s = self.emit_expr(body);
+                        let item_p = emit_closure_pat(item_pat);
+                        write!(
+                            out,
+                            "let {src_v} = {iter_s}; {v}.reserve({src_v}.len()); for {item_v} in {src_v} {{ let {item_p} = {item_v}; {v}.push({body_s}); }} "
+                        )
+                        .unwrap();
+                    }
+                    ConcatSeg::List(e) => {
+                        let rs = self.emit_expr(e);
+                        write!(out, "{v}.extend({rs}); ").unwrap();
+                    }
+                }
+            }
+            write!(out, "{v} }}").unwrap();
+            return out;
+        }
+
+        enum EvalSeg<'b> {
+            Elems(Vec<String>),
+            MappedList(String, &'b Coercion),
+            MapListExpr(String, &'b TypedClosurePat, &'b TypedExpr),
+            List(String),
+        }
+
+        let mut out = String::from("{ ");
+        let mut const_len: usize = 0;
+        let mut dyn_lens: Vec<String> = Vec::new();
+        let mut eval_segs: Vec<EvalSeg<'_>> = Vec::with_capacity(segs.len());
+
+        for seg in segs {
+            match seg {
+                ConcatSeg::Elems(elems) => {
+                    let mut vars = Vec::with_capacity(elems.len());
+                    for e in elems {
+                        let ev = self.fresh("el");
+                        let es = self.emit_expr(e);
+                        write!(out, "let {ev} = {es}; ").unwrap();
+                        vars.push(ev);
+                    }
+                    const_len += vars.len();
+                    eval_segs.push(EvalSeg::Elems(vars));
+                }
+                ConcatSeg::MappedList(e, inner) => {
+                    let src_v = self.fresh("src");
+                    let raw_s = self.emit_expr_raw(e);
+                    write!(out, "let {src_v} = {raw_s}; ").unwrap();
+                    dyn_lens.push(format!("{src_v}.len()"));
+                    eval_segs.push(EvalSeg::MappedList(src_v, inner));
+                }
+                ConcatSeg::MapListExpr {
+                    iter,
+                    item_pat,
+                    body,
+                    ..
+                } => {
+                    let src_v = self.fresh("src");
+                    let iter_s = self.emit_expr(iter);
+                    write!(out, "let {src_v} = {iter_s}; ").unwrap();
+                    dyn_lens.push(format!("{src_v}.len()"));
+                    eval_segs.push(EvalSeg::MapListExpr(src_v, item_pat, body));
+                }
+                ConcatSeg::List(e) => {
+                    let lv = self.fresh("seg");
+                    let ls = self.emit_expr(e);
+                    let ty_ann = if !e.coerced_ty.contains_any_never() {
+                        format!(": {}", rust_ty(&e.coerced_ty, self.schemas))
+                    } else {
+                        String::new()
+                    };
+                    write!(out, "let {lv}{ty_ann} = {ls}; ").unwrap();
+                    dyn_lens.push(format!("{lv}.len()"));
+                    eval_segs.push(EvalSeg::List(lv));
+                }
+            }
+        }
+
+        let mut cap_parts = Vec::new();
+        if const_len > 0 {
+            cap_parts.push(format!("{const_len}usize"));
+        }
+        cap_parts.extend(dyn_lens);
+        let cap_expr = if cap_parts.is_empty() {
+            "0usize".to_owned()
+        } else {
+            cap_parts.join(" + ")
+        };
+
+        let v = self.fresh("cat");
+        let init = if is_cst {
+            format!("std::vec::Vec{typed_suffix}::with_capacity({cap_expr})")
+        } else {
+            format!(
+                "bumpalo::collections::Vec{typed_suffix}::with_capacity_in({cap_expr}, ctx.bump())"
+            )
+        };
+        write!(out, "let mut {v} = {init}; ").unwrap();
+
+        let elem_target = elem_ty.unwrap_or(result_ty);
+        for seg in eval_segs {
+            match seg {
+                EvalSeg::Elems(vars) => {
+                    for ev in vars {
+                        write!(out, "{v}.push({ev}); ").unwrap();
+                    }
+                }
+                EvalSeg::MappedList(src_v, inner) => {
+                    let item_v = self.fresh("it");
+                    let mapped = self.apply_coercion(inner, &item_v, elem_target);
+                    write!(out, "for {item_v} in {src_v} {{ {v}.push({mapped}); }} ").unwrap();
+                }
+                EvalSeg::MapListExpr(src_v, item_pat, body) => {
+                    let item_v = self.fresh("it");
+                    let item_p = emit_closure_pat(item_pat);
+                    let body_s = self.emit_expr(body);
+                    write!(
+                        out,
+                        "for {item_v} in {src_v} {{ let {item_p} = {item_v}; {v}.push({body_s}); }} "
+                    )
+                    .unwrap();
+                }
+                EvalSeg::List(lv) => {
+                    write!(out, "{v}.extend({lv}); ").unwrap();
+                }
+            }
+        }
+        write!(out, "{v} }}").unwrap();
+        out
     }
 
     fn emit_value_match(&mut self, scrutinee: &TypedExpr, arms: &[TypedMatchArm]) -> String {
@@ -1304,7 +2150,7 @@ impl<'a> RustEmitter<'a> {
             TypedPat::Wildcard | TypedPat::Error => {
                 writeln!(out, "        {{ {on_match} }}").unwrap();
             }
-            TypedPat::Bind { name, ty: bty } => {
+            TypedPat::Bind { name, ty: bty, .. } => {
                 let var = escape_ident(name);
                 let val_expr = self.clone_from_ref(scrut, bty);
                 writeln!(out, "        {{ let {var} = {val_expr}; {on_match} }}").unwrap();
@@ -1469,7 +2315,7 @@ impl<'a> RustEmitter<'a> {
             | Ty::Error => true,
             Ty::Asdl(name) => {
                 let info = &self.schemas.asdl.layout.types[name];
-                info.is_compound() || info.copyable
+                info.is_compound() || info.copyable || info.kind == InfoKind::SimpleSum
             }
             Ty::Option(inner) => self.is_rust_copy(inner),
             Ty::List(_) => false,
@@ -1523,14 +2369,14 @@ impl<'a> RustEmitter<'a> {
                 } else if self.is_rust_copy(inner) {
                     let cl = self.fresh("cl");
                     format!(
-                        "{{ let mut {cl} = bumpalo::collections::Vec::new_in(ctx.bump()); {cl}.extend_from_slice(({ref_expr}).as_slice()); {cl} }}"
+                        "{{ let mut {cl} = bumpalo::collections::Vec::with_capacity_in(({ref_expr}).len(), ctx.bump()); {cl}.extend_from_slice(({ref_expr}).as_slice()); {cl} }}"
                     )
                 } else {
                     let cl = self.fresh("cl");
                     let el = self.fresh("el");
                     let cloned = self.clone_from_ref(&el, inner);
                     format!(
-                        "{{ let mut {cl} = bumpalo::collections::Vec::new_in(ctx.bump()); for {el} in ({ref_expr}).iter() {{ {cl}.push({cloned}); }} {cl} }}"
+                        "{{ let mut {cl} = bumpalo::collections::Vec::with_capacity_in(({ref_expr}).len(), ctx.bump()); for {el} in ({ref_expr}).iter() {{ {cl}.push({cloned}); }} {cl} }}"
                     )
                 }
             }
@@ -1554,7 +2400,7 @@ impl<'a> RustEmitter<'a> {
 fn emit_closure_pat(pat: &TypedClosurePat) -> String {
     match pat {
         TypedClosurePat::Wildcard => "_".to_owned(),
-        TypedClosurePat::Ident(name, _) => escape_ident(name),
+        TypedClosurePat::Ident(name, _, _) => escape_ident(name),
         TypedClosurePat::Tuple(elems) => {
             let parts: Vec<String> = elems.iter().map(emit_closure_pat).collect();
             if parts.len() == 1 {

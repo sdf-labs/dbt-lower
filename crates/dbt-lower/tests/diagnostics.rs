@@ -387,3 +387,380 @@ fn diag_shadowed_inner_let_does_not_mark_outer_cst_binding_used() {
         "unexpected diag:\n{rendered}"
     );
 }
+
+#[test]
+fn diag_coalesce_non_optional_lhs_rejected() {
+    let src = r#"lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
+    entry rule comp_op(_) -> bin_op = Eq ?? NotEq;
+}
+"#;
+    let err = dbt_lower::check_str("coalesce_non_opt.lower", src, mini_sql_dir())
+        .expect_err("expected E137 rejecting `??` on non-optional LHS");
+    let rendered = render_diag(err);
+    assert!(
+        rendered.contains("dbt_lower::E137")
+            && rendered.contains("requires an optional left operand"),
+        "unexpected diag:\n{rendered}"
+    );
+}
+
+#[test]
+fn diag_option_combinator_type_errors() {
+    let bad_flatten = r#"lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
+    entry rule set_op -> bool {
+        UNION q=(ALL | DISTINCT)? _=(BY NAME)? => q.flatten().is_some(),
+        EXCEPT all=ALL? => all.is_some(),
+    }
+}
+"#;
+    let err = dbt_lower::check_str("bad_flatten.lower", bad_flatten, mini_sql_dir())
+        .expect_err("expected E133 rejecting `.flatten()` on T?");
+    let rendered = render_diag(err);
+    assert!(
+        rendered.contains("dbt_lower::E133") && rendered.contains("nested optional receiver"),
+        "unexpected diag:\n{rendered}"
+    );
+
+    let bad_and_then = r#"lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
+    entry rule set_op -> bool {
+        UNION q=(ALL | DISTINCT)? _=(BY NAME)? => q.and_then(|t| t == ALL).is_some(),
+        EXCEPT all=ALL? => all.is_some(),
+    }
+}
+"#;
+    let err = dbt_lower::check_str("bad_and_then.lower", bad_and_then, mini_sql_dir())
+        .expect_err("expected E133 rejecting `.and_then` returning non-optional");
+    let rendered = render_diag(err);
+    assert!(
+        rendered.contains("dbt_lower::E133") && rendered.contains("must return an optional value"),
+        "unexpected diag:\n{rendered}"
+    );
+
+    let bad_flat_map = r#"lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
+    extern rule id_(c) -> identifier;
+    entry rule object_name(first=id_ (DOT rest+=id_)*) -> object_name = {
+        let xs = flat_map([first] ++ rest, |id| id);
+        ObjectName { path: xs }
+    };
+}
+"#;
+    let err = dbt_lower::check_str("bad_flat_map.lower", bad_flat_map, mini_sql_dir())
+        .expect_err("expected E131 rejecting `flat_map` returning non-list");
+    let rendered = render_diag(err);
+    assert!(
+        rendered.contains("dbt_lower::E131") && rendered.contains("must return a list"),
+        "unexpected diag:\n{rendered}"
+    );
+}
+
+#[test]
+fn phase4_1_coalesce_cst_inference_and_presized_concat_fusion() {
+    let src = r#"lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
+    extern rule id_(c) -> identifier;
+    extern rule expr(c) -> expr;
+    extern rule group_by_clause(c) -> group_by;
+
+    entry rule alter_stmt -> stmt {
+        ALTER TABLE target=object_name RENAME new_name=id_ gb=group_by_clause? => {
+            let resolved_gb = gb ?? GroupByAll;
+            let chained: group_by = None ?? gb ?? resolved_gb;
+            let _ = chained;
+            RenameOp {
+                op: RenameOp {
+                    target,
+                    new_name,
+                    gb: Some(resolved_gb),
+                    is_group_all: false,
+                },
+            }
+        },
+        ALTER .. => unsupported!("other"),
+    }
+
+    rule object_name(first=id_ (DOT rest+=id_)*) -> object_name =
+        ObjectName { path: [first] ++ rest };
+}
+"#;
+    dbt_lower::check_str("phase4_1_pos.lower", src, mini_sql_dir())
+        .expect("phase 4.1 coalesce CST inference and concat fusion should typecheck");
+    let compiled = dbt_lower::Config::new(mini_sql_dir().join("mini_sql.lower"))
+        .compile()
+        .expect("mini_sql.lower compiles");
+    assert!(
+        compiled.rust_code.contains("with_capacity_in(1usize +"),
+        "expected single-allocation `[first] ++ rest` fusion in generated code"
+    );
+    assert!(
+        compiled.rust_code.contains("with_capacity_in(__src_"),
+        "expected pre-sized `with_capacity_in` on list map/flat_map"
+    );
+}
+
+#[test]
+fn diag_phase4_2_record_update_and_field_access_errors() {
+    let sum_variant_update = r#"lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
+    extern rule primary_expr(c) -> expr;
+    entry rule add_expr -> expr {
+        e=primary_expr => e,
+        l=add_expr _=(PLUS | MINUS) r=add_expr => {
+            let base = lower(l);
+            let _ = r;
+            BinaryOp { op: Add, ..base }
+        },
+    }
+}
+"#;
+    let err = dbt_lower::check_str("sum_variant_upd.lower", sum_variant_update, mini_sql_dir())
+        .expect_err("expected E127 rejecting `..base` on sum variant");
+    let rendered = render_diag(err);
+    assert!(
+        rendered.contains("dbt_lower::E127") && rendered.contains("cannot target sum variant"),
+        "unexpected diag:\n{rendered}"
+    );
+
+    let unknown_sum_attr = r#"lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
+    extern rule primary_expr(c) -> expr;
+    entry rule add_expr -> expr {
+        e=primary_expr => {
+            let lowered = lower(e);
+            Expr { bogus: 1, ..lowered }
+        },
+        l=add_expr _=(PLUS | MINUS) r=add_expr => {
+            let _ = r;
+            l
+        },
+    }
+}
+"#;
+    let err = dbt_lower::check_str("unknown_sum_attr.lower", unknown_sum_attr, mini_sql_dir())
+        .expect_err("expected E127 rejecting unknown shared attribute");
+    let rendered = render_diag(err);
+    assert!(
+        rendered.contains("dbt_lower::E127") && rendered.contains("no shared attribute `bogus`"),
+        "unexpected diag:\n{rendered}"
+    );
+
+    let field_on_cst = r#"lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
+    extern rule id_(c) -> identifier;
+    entry rule object_name(first=id_ (DOT rest+=id_)*) -> object_name = {
+        let _ = rest;
+        ObjectName { path: [first.name] }
+    };
+}
+"#;
+    let err = dbt_lower::check_str("field_on_cst.lower", field_on_cst, mini_sql_dir())
+        .expect_err("expected E127 rejecting field access on raw @rule");
+    let rendered = render_diag(err);
+    assert!(
+        rendered.contains("dbt_lower::E127") && rendered.contains("raw CST node `@id_`"),
+        "unexpected diag:\n{rendered}"
+    );
+
+    let tuple_oob = r#"lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
+    entry rule comp_op(_) -> bin_op = {
+        let pair = (Eq, NotEq);
+        pair.2
+    };
+}
+"#;
+    let err = dbt_lower::check_str("tuple_oob.lower", tuple_oob, mini_sql_dir())
+        .expect_err("expected E127 rejecting out-of-bounds tuple index");
+    let rendered = render_diag(err);
+    assert!(
+        rendered.contains("dbt_lower::E127") && rendered.contains("out of bounds"),
+        "unexpected diag:\n{rendered}"
+    );
+}
+
+#[test]
+fn diag_phase4_3_choice_merging_and_tuple_group_errors() {
+    let incompatible_union = r#"lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
+    extern rule id_(c) -> identifier;
+    extern rule alias_word(c) -> bin_op;
+    entry rule tagged_items(head=(id_ | alias_word) ..) -> identifier = head;
+}
+"#;
+    let err = dbt_lower::check_str("incompat_union.lower", incompatible_union, mini_sql_dir())
+        .expect_err("expected E104 on heterogeneous rule union with incompatible target types");
+    let rendered = render_diag(err);
+    assert!(
+        rendered.contains("dbt_lower::E104") && rendered.contains("incompatible target"),
+        "unexpected diag:\n{rendered}"
+    );
+
+    let missing_disjoint_branch = r#"lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
+    extern rule id_(c) -> identifier;
+    extern rule alias_word(c) -> identifier;
+    entry rule tagged_items(
+        head=(id_ | alias_word)
+        rest+=(COMMA (name=id_ | name=alias_word | num=INT_LIT) _=(TAG id_)?)*
+        EOF
+    ) -> identifier* = [head] ++ map(rest, |(name, num)| match (name, num) {
+        (Some(n), None) => n,
+    });
+}
+"#;
+    let err = dbt_lower::check_str(
+        "missing_disjoint.lower",
+        missing_disjoint_branch,
+        mini_sql_dir(),
+    )
+    .expect_err("expected E204 catching missing `(None, Some(_))` branch");
+    let rendered = render_diag(err);
+    assert!(
+        rendered.contains("dbt_lower::E204") && rendered.contains("(None, Some(_))"),
+        "unexpected diag:\n{rendered}"
+    );
+
+    let unconsumed_inside_tuple_group = r#"lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
+    extern rule id_(c) -> identifier;
+    extern rule alias_word(c) -> identifier;
+    entry rule tagged_items(
+        head=(id_ | alias_word)
+        rest+=(COMMA (name=id_ | name=alias_word | num=INT_LIT) (TAG id_)?)*
+        EOF
+    ) -> identifier* = [head] ++ map(rest, |(name, num)| match (name, num) {
+        (Some(n), _) => n,
+        (_, Some(_)) => head,
+    });
+}
+"#;
+    let err = dbt_lower::check_str(
+        "unconsumed_in_tuple_group.lower",
+        unconsumed_inside_tuple_group,
+        mini_sql_dir(),
+    )
+    .expect_err("expected E202 catching unconsumed `(TAG id_)?` inside TupleGroup");
+    let rendered = render_diag(err);
+    assert!(
+        rendered.contains("dbt_lower::E202") && rendered.contains("subrule `id_`"),
+        "unexpected diag:\n{rendered}"
+    );
+}
+
+#[test]
+fn phase4_4_local_fn_grouped_rules_or_arms_and_ebnf_polish() {
+    let src = r#"lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
+    extern fn unquote_ident(tok: token) -> identifier;
+    extern fn parse_i32(tok: token) -> Result<int>;
+
+    fn to_ident_expr(id: identifier) -> expr = Ident { name: id };
+
+    fn fallible_num(tok: token) -> expr = IntLit { value: parse_i32(tok) };
+
+    default rule (id_ | alias_word) -> identifier {
+        tok @ _ => unquote_ident(tok),
+    }
+
+    entry rule tagged_items(
+        head=(id_ | alias_word)
+        rest+=(COMMA (name=id_ | name=alias_word | num=INT_LIT) (TAG _=id_)?)*
+        EOF
+    ) -> expr* = [to_ident_expr(head)] ++ map(rest, |(name, num)| match (name, num) {
+        (Some(n), None) => to_ident_expr(n),
+        (None, Some(k)) => fallible_num(k),
+    });
+
+    entry rule alter_stmt -> stmt {
+        ALTER TABLE _ RENAME _ _? => unsupported!("rename"),
+        ALTER VIEW _ | ALTER SCHEMA _ => unsupported!("other"),
+    }
+
+    entry rule set_expr(first=select_core pairs+=(op=set_op rhs=select_core)*) -> query_body =
+        fold_left(first, pairs, |acc, (op, _rhs)| match op {
+            UNION _=(ALL | DISTINCT)? (_=BY _=NAME)? | EXCEPT _=ALL? => acc,
+        });
+
+    extern rule select_core(c) -> query_body;
+}
+"#;
+    let out = dbt_lower::check_str("phase4_4_pos.lower", src, mini_sql_dir())
+        .expect("phase 4.4 constructs should typecheck cleanly");
+    assert!(
+        out.warnings.is_empty(),
+        "expected 0 warnings, got: {:?}",
+        out.warnings
+    );
+}
+
+#[test]
+fn diag_phase4_4_unused_bindings_and_or_arm_mismatch() {
+    let unused_token = r#"lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
+    entry rule set_op -> bool {
+        UNION q=(ALL | DISTINCT)? by_name=(BY NAME)? => by_name.is_some(),
+        EXCEPT all=ALL? => all.is_some(),
+    }
+}
+"#;
+    let err = dbt_lower::check_str("unused_tok.lower", unused_token, mini_sql_dir())
+        .expect_err("expected E202 on unused token binding `q`");
+    let rendered = render_diag(err);
+    assert!(
+        rendered.contains("dbt_lower::E202") && rendered.contains("bound EBNF element `q:"),
+        "unexpected diag:\n{rendered}"
+    );
+
+    let unused_presence = r#"lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
+    entry rule set_op -> bool {
+        UNION q=(ALL | DISTINCT)? by_name=(BY NAME)? => q.is_some(),
+        EXCEPT all=ALL? => all.is_some(),
+    }
+}
+"#;
+    let err = dbt_lower::check_str("unused_pres.lower", unused_presence, mini_sql_dir())
+        .expect_err("expected E202 on unused presence group `by_name`");
+    let rendered = render_diag(err);
+    assert!(
+        rendered.contains("dbt_lower::E202") && rendered.contains("bound EBNF element `by_name:"),
+        "unexpected diag:\n{rendered}"
+    );
+
+    let unused_locals = r#"lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
+    entry rule set_op -> bool {
+        UNION q=(ALL | DISTINCT)? _=(BY NAME)? => {
+            let unused_let = true;
+            match q {
+                Some(unused_pat) => true,
+                None => false,
+            }
+        },
+        EXCEPT all=ALL? => all.map(|unused_param| true) ?? false,
+    }
+}
+"#;
+    let out = dbt_lower::check_str("unused_locals.lower", unused_locals, mini_sql_dir())
+        .expect("unused local bindings emit W203 warnings");
+    assert_eq!(out.warnings.len(), 3, "expected 3 W203 warnings");
+    let joined = out
+        .warnings
+        .into_iter()
+        .map(render_diag)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        joined.contains("unused `let` binding `unused_let`")
+            && joined.contains("unused pattern binding `unused_pat`")
+            && joined.contains("unused closure parameter `unused_param`"),
+        "unexpected W203 warnings:\n{joined}"
+    );
+
+    let bad_or_arm = r#"lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
+    extern rule id_(c) -> identifier;
+    extern rule object_name(c) -> object_name;
+    entry rule alter_stmt -> stmt {
+        ALTER TABLE _ RENAME _ _? => unsupported!("rename"),
+        ALTER VIEW v=object_name | ALTER SCHEMA _ => {
+            let _ = v;
+            unsupported!("other")
+        },
+    }
+}
+"#;
+    let err = dbt_lower::check_str("bad_or_arm.lower", bad_or_arm, mini_sql_dir())
+        .expect_err("expected E138 rejecting mismatched bindings across `|` rule arm");
+    let rendered = render_diag(err);
+    assert!(
+        rendered.contains("dbt_lower::E138") && rendered.contains("mismatched bindings across `|`"),
+        "unexpected diag:\n{rendered}"
+    );
+}

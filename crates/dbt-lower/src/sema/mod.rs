@@ -16,10 +16,10 @@ use crate::projection::ProjectedCst;
 use crate::schemas::{GrammarSchema, SchemaEnv};
 
 use self::ebnf::{align_rule_arm, describe_g4_elem, is_single_token_alt, single_token_alt_ids};
-use self::expr::{DeclIndex, ExprChecker, RuleSig, is_unsupported_expr};
+use self::expr::{DeclIndex, ExprChecker, LocalFnSig, RuleSig, is_unsupported_expr};
 use self::types::{
-    BuiltinTy, ExternFnId, RuleId, Ty, TypedExternFn, TypedRule, TypedRuleArm, TypedRuleKind,
-    TypedSpec, TypedTokenMapArm, TypedTokenPat, UnwrapAlt,
+    BuiltinTy, ExternFnId, LocalFnId, RuleId, Ty, TypedExternFn, TypedLocalFn, TypedRule,
+    TypedRuleArm, TypedRuleKind, TypedSpec, TypedTokenMapArm, TypedTokenPat, UnwrapAlt,
 };
 
 struct PendingRule<'a> {
@@ -43,6 +43,15 @@ enum PendingRuleSource<'a> {
     Body(&'a RuleBody),
 }
 
+struct PendingLocalFn<'a> {
+    id: LocalFnId,
+    name: String,
+    params: Vec<(String, Ty)>,
+    ret_ty: Ty,
+    body: &'a crate::ast::owned::Expr,
+    span: Span,
+}
+
 /// Runs semantic analysis and bidirectional type checking over `spec`.
 pub fn check(
     spec: &Spec,
@@ -50,16 +59,32 @@ pub fn check(
     projected: &ProjectedCst,
     diags: &mut DiagCollector,
 ) -> TypedSpec {
-    let (extern_fns, extern_by_name, pending_rules, rule_sigs, rules_by_name, rules_by_grammar) =
-        collect_declarations(spec, schemas, diags);
+    let (
+        extern_fns,
+        extern_by_name,
+        pending_local_fns,
+        local_fn_sigs,
+        local_fn_by_name,
+        pending_rules,
+        rule_sigs,
+        rules_by_name,
+        rules_by_grammar,
+    ) = collect_declarations(spec, schemas, diags);
 
     let decl_index = DeclIndex {
         extern_fns: &extern_fns,
         extern_by_name: &extern_by_name,
+        local_fn_sigs: &local_fn_sigs,
+        local_fn_by_name: &local_fn_by_name,
         rule_sigs: &rule_sigs,
         rules_by_name: &rules_by_name,
         rules_by_grammar: &rules_by_grammar,
     };
+
+    let mut local_fns: Vec<TypedLocalFn> = Vec::with_capacity(pending_local_fns.len());
+    for plf in pending_local_fns {
+        local_fns.push(check_local_fn(plf, schemas, projected, &decl_index, diags));
+    }
 
     let mut rules: Vec<TypedRule> = Vec::with_capacity(pending_rules.len());
     let mut entry_rules = Vec::new();
@@ -72,21 +97,24 @@ pub fn check(
         rules.push(typed);
     }
 
-    propagate_fallibility(&mut rules);
+    propagate_fallibility(&mut rules, &mut local_fns);
 
-    let any_fallible = rules.iter().any(|r| r.fallible) || extern_fns.iter().any(|f| f.fallible);
+    let any_fallible = rules.iter().any(|r| r.fallible)
+        || local_fns.iter().any(|f| f.fallible)
+        || extern_fns.iter().any(|f| f.fallible);
 
     TypedSpec {
         name: spec.name.as_str().to_owned(),
         asdl_module: spec.asdl_module.as_str().to_owned(),
         extern_fns,
+        local_fns,
         rules,
         entry_rules,
         any_fallible,
     }
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_lines)]
 fn collect_declarations<'a>(
     spec: &'a Spec,
     schemas: &SchemaEnv,
@@ -94,6 +122,9 @@ fn collect_declarations<'a>(
 ) -> (
     Vec<TypedExternFn>,
     HashMap<String, ExternFnId>,
+    Vec<PendingLocalFn<'a>>,
+    Vec<LocalFnSig>,
+    HashMap<String, LocalFnId>,
     Vec<PendingRule<'a>>,
     Vec<RuleSig>,
     HashMap<String, Vec<RuleId>>,
@@ -101,16 +132,18 @@ fn collect_declarations<'a>(
 ) {
     let mut extern_fns = Vec::new();
     let mut extern_by_name = HashMap::new();
+    let mut pending_local_fns = Vec::new();
+    let mut local_fn_sigs = Vec::new();
+    let mut local_fn_by_name = HashMap::new();
     let mut pending = Vec::new();
     let mut rule_sigs = Vec::new();
     let mut rules_by_name: HashMap<String, Vec<RuleId>> = HashMap::new();
     let mut rules_by_grammar: HashMap<usize, Vec<RuleId>> = HashMap::new();
-
     for decl in &spec.decls {
         match decl {
             Decl::ExternFn(ef) => {
                 let name = ef.name.as_str().to_owned();
-                if extern_by_name.contains_key(&name) {
+                if extern_by_name.contains_key(&name) || local_fn_by_name.contains_key(&name) {
                     diags.error(
                         "dbt_lower::E100",
                         ef.span,
@@ -130,6 +163,42 @@ fn collect_declarations<'a>(
                     ret_ty,
                     fallible,
                     span: ef.span,
+                });
+            }
+            Decl::LocalFn(lf) => {
+                let name = lf.name.as_str().to_owned();
+                if extern_by_name.contains_key(&name) || local_fn_by_name.contains_key(&name) {
+                    diags.error(
+                        "dbt_lower::E100",
+                        lf.span,
+                        format!("duplicate function `{name}` declaration"),
+                        "duplicate declaration",
+                    );
+                    continue;
+                }
+                let params = resolve_params(&lf.params, schemas, diags);
+                let (ret_ty, explicit_res) = resolve_ret_type_ref(&lf.ret, schemas, diags);
+                if explicit_res {
+                    diags.error(
+                        "dbt_lower::E105",
+                        lf.span,
+                        "`fn` return types do not need `Result<...>`; fallibility is propagated automatically",
+                        "remove `Result<...>` wrapper",
+                    );
+                }
+                let id = LocalFnId(pending_local_fns.len());
+                local_fn_by_name.insert(name.clone(), id);
+                local_fn_sigs.push(LocalFnSig {
+                    params: params.clone(),
+                    ret_ty: ret_ty.clone(),
+                });
+                pending_local_fns.push(PendingLocalFn {
+                    id,
+                    name,
+                    params,
+                    ret_ty,
+                    body: &lf.body,
+                    span: lf.span,
                 });
             }
             Decl::ExternRule(er) => {
@@ -248,12 +317,57 @@ fn collect_declarations<'a>(
                     span: r.span,
                 });
             }
+            Decl::RuleGroup(rg) => {
+                let params = resolve_params(&rg.params, schemas, diags);
+                let (ret_ty, explicit_res) = resolve_ret_type_ref(&rg.ret, schemas, diags);
+                if explicit_res {
+                    diags.error(
+                        "dbt_lower::E105",
+                        rg.span,
+                        "`rule` return types do not need `Result<...>`; fallibility is propagated automatically",
+                        "remove `Result<...>` wrapper",
+                    );
+                }
+                for rule_ident in &rg.names {
+                    let name = rule_ident.as_str().to_owned();
+                    let Some(g_idx) = lookup_grammar_rule(&name, rg.span, &schemas.grammar, diags)
+                    else {
+                        continue;
+                    };
+                    let id = RuleId(pending.len());
+                    register_rule_sig(
+                        id,
+                        &name,
+                        g_idx,
+                        rg.is_default,
+                        &params,
+                        &ret_ty,
+                        &mut rule_sigs,
+                        &mut rules_by_name,
+                        &mut rules_by_grammar,
+                    );
+                    pending.push(PendingRule {
+                        id,
+                        name,
+                        grammar_rule_index: g_idx,
+                        is_entry: rg.is_entry,
+                        is_default: rg.is_default,
+                        params: params.clone(),
+                        ret_ty: ret_ty.clone(),
+                        source: PendingRuleSource::Body(&rg.body),
+                        span: rg.span,
+                    });
+                }
+            }
         }
     }
 
     (
         extern_fns,
         extern_by_name,
+        pending_local_fns,
+        local_fn_sigs,
+        local_fn_by_name,
         pending,
         rule_sigs,
         rules_by_name,
@@ -440,6 +554,7 @@ fn check_pending_rule(
                 declared_fallible,
             },
             callees: HashSet::new(),
+            local_callees: HashSet::new(),
             extern_cst_leaves: HashSet::new(),
             inline_cst_matches: Vec::new(),
             had_arm_alignment_error: false,
@@ -612,6 +727,7 @@ fn check_unwrap_rule(
         fallible: false,
         kind: TypedRuleKind::Unwrap { delegations },
         callees,
+        local_callees: HashSet::new(),
         extern_cst_leaves: HashSet::new(),
         inline_cst_matches: Vec::new(),
         had_arm_alignment_error: false,
@@ -662,6 +778,7 @@ fn check_rule_body(
                             wildcard_binding: None,
                             is_catch_all: false,
                             slots: Vec::new(),
+                            choice_constraints: types::ChoiceConstraints::default(),
                         })
                     }
                 } else {
@@ -693,14 +810,10 @@ fn check_rule_body(
             };
 
             let mut arms = Vec::new();
-            if let Some(al) = aligned {
+            if let Some(mut al) = aligned {
+                checker.resolve_aligned_arm(&mut al);
                 checker.push_scope();
-                if let Some(wb) = &al.wildcard_binding {
-                    checker.bind(wb.clone(), Ty::Token);
-                }
-                for slot in &al.slots {
-                    checker.bind(slot.name.clone(), slot.ty.clone());
-                }
+                checker.bind_aligned_arm(&al);
                 let typed_body = checker.check_expr(&inl.body, Some(&pr.ret_ty));
                 checker.pop_scope();
                 arms.push(TypedRuleArm {
@@ -728,42 +841,69 @@ fn check_rule_body(
                 let mut typed_arms = Vec::with_capacity(arms_body.arms.len());
                 for arm in &arms_body.arms {
                     let body_is_unsupported = is_unsupported_expr(&arm.body);
-                    let Some(al) = align_rule_arm(
-                        g4_rule,
-                        auto,
-                        arm.alt_label.map(|id| id.as_str()),
-                        &arm.pattern,
-                        arm.span,
-                        body_is_unsupported,
-                        &already_covered,
-                        &schemas.grammar,
-                        checker.diags,
-                    ) else {
-                        had_arm_alignment_error = true;
-                        continue;
-                    };
-                    for &idx in &al.matched_alts {
-                        already_covered.insert(idx);
+                    let mut arm_pats: Vec<(Option<&str>, &[crate::ast::owned::EbnfElem], Span)> =
+                        Vec::with_capacity(1 + arm.extra_patterns.len());
+                    arm_pats.push((arm.alt_label.map(|id| id.as_str()), &arm.pattern, arm.span));
+                    for extra in &arm.extra_patterns {
+                        arm_pats.push((
+                            extra.alt_label.map(|id| id.as_str()),
+                            &extra.pattern,
+                            extra.span,
+                        ));
                     }
-                    checker.push_scope();
-                    if let Some(wb) = &al.wildcard_binding {
-                        checker.bind(wb.clone(), Ty::Token);
+                    let mut prev_bind_names: Option<HashSet<String>> = None;
+                    for (pat_label, pat_elems, pat_span) in arm_pats {
+                        let Some(mut al) = align_rule_arm(
+                            g4_rule,
+                            auto,
+                            pat_label,
+                            pat_elems,
+                            pat_span,
+                            body_is_unsupported,
+                            &already_covered,
+                            &schemas.grammar,
+                            checker.diags,
+                        ) else {
+                            had_arm_alignment_error = true;
+                            continue;
+                        };
+                        checker.resolve_aligned_arm(&mut al);
+                        let cur_names: HashSet<String> = al
+                            .slots
+                            .iter()
+                            .map(|s| s.name.clone())
+                            .chain(al.wildcard_binding.iter().cloned())
+                            .collect();
+                        if let Some(prev) = &prev_bind_names {
+                            if *prev != cur_names {
+                                checker.diags.error(
+                                    "dbt_lower::E138",
+                                    pat_span,
+                                    "alternatives in a `|` rule arm must bind the exact same variable names",
+                                    "mismatched bindings across `|`",
+                                );
+                            }
+                        } else {
+                            prev_bind_names = Some(cur_names);
+                        }
+                        for &idx in &al.matched_alts {
+                            already_covered.insert(idx);
+                        }
+                        checker.push_scope();
+                        checker.bind_aligned_arm(&al);
+                        let typed_body = checker.check_expr(&arm.body, Some(&pr.ret_ty));
+                        checker.pop_scope();
+                        typed_arms.push(TypedRuleArm {
+                            alt_label: pat_label.map(str::to_owned),
+                            matched_alts: al.matched_alts,
+                            is_token_wildcard: al.is_token_wildcard,
+                            wildcard_binding: al.wildcard_binding,
+                            is_catch_all: al.is_catch_all,
+                            slots: al.slots,
+                            body: typed_body,
+                            span: arm.span,
+                        });
                     }
-                    for slot in &al.slots {
-                        checker.bind(slot.name.clone(), slot.ty.clone());
-                    }
-                    let typed_body = checker.check_expr(&arm.body, Some(&pr.ret_ty));
-                    checker.pop_scope();
-                    typed_arms.push(TypedRuleArm {
-                        alt_label: arm.alt_label.map(|id| id.as_str().to_owned()),
-                        matched_alts: al.matched_alts,
-                        is_token_wildcard: al.is_token_wildcard,
-                        wildcard_binding: al.wildcard_binding,
-                        is_catch_all: al.is_catch_all,
-                        slots: al.slots,
-                        body: typed_body,
-                        span: arm.span,
-                    });
                 }
                 TypedRuleKind::Arms { arms: typed_arms }
             }
@@ -797,10 +937,39 @@ fn check_rule_body(
         fallible: checker.direct_fallible,
         kind,
         callees: checker.callees,
+        local_callees: checker.local_callees,
         extern_cst_leaves: checker.extern_cst_leaves,
         inline_cst_matches: checker.inline_cst_matches,
         had_arm_alignment_error,
         span: pr.span,
+    }
+}
+
+fn check_local_fn(
+    plf: PendingLocalFn<'_>,
+    schemas: &SchemaEnv,
+    projected: &ProjectedCst,
+    decls: &DeclIndex<'_>,
+    diags: &mut DiagCollector,
+) -> TypedLocalFn {
+    let mut checker = ExprChecker::new(schemas, projected, decls, diags);
+    for (pname, pty) in &plf.params {
+        checker.bind(pname.clone(), pty.clone());
+    }
+    let body = checker.check_expr(plf.body, Some(&plf.ret_ty));
+    expr::check_no_unbound_never(&body, &schemas.grammar, checker.diags);
+    TypedLocalFn {
+        id: plf.id,
+        name: plf.name,
+        params: plf.params,
+        ret_ty: plf.ret_ty,
+        fallible: checker.direct_fallible,
+        body,
+        callees: checker.callees,
+        local_callees: checker.local_callees,
+        extern_cst_leaves: checker.extern_cst_leaves,
+        inline_cst_matches: checker.inline_cst_matches,
+        span: plf.span,
     }
 }
 
@@ -911,37 +1080,41 @@ fn try_check_pure_token_arms(
         return None;
     }
     for arm in &arms_body.arms {
-        if arm.alt_label.is_some()
-            || arm.pattern.len() != 1
-            || arm.pattern[0].quant != AstQuant::One
-        {
-            return None;
-        }
-        let elem = &arm.pattern[0];
-        let is_tok_pat = match elem.atom.as_ref() {
-            crate::ast::owned::EbnfAtom::EbnfWildcard(_) => {
-                elem.binding.is_none() || elem.bind_kind == Some(crate::ast::BindKind::At)
+        let all_pats = std::iter::once((arm.alt_label.as_ref(), arm.pattern.as_slice())).chain(
+            arm.extra_patterns
+                .iter()
+                .map(|e| (e.alt_label.as_ref(), e.pattern.as_slice())),
+        );
+        for (alt_label, pat) in all_pats {
+            if alt_label.is_some() || pat.len() != 1 || pat[0].quant != AstQuant::One {
+                return None;
             }
-            crate::ast::owned::EbnfAtom::EbnfIdent(id) => {
-                elem.binding.is_none() && schemas.grammar.token_id(id.name.as_str()).is_some()
+            let elem = &pat[0];
+            let is_tok_pat = match elem.atom.as_ref() {
+                crate::ast::owned::EbnfAtom::EbnfWildcard(_) => {
+                    elem.binding.is_none() || elem.bind_kind == Some(crate::ast::BindKind::At)
+                }
+                crate::ast::owned::EbnfAtom::EbnfIdent(id) => {
+                    elem.binding.is_none() && schemas.grammar.token_id(id.name.as_str()).is_some()
+                }
+                crate::ast::owned::EbnfAtom::EbnfGroup(grp) => {
+                    elem.binding.is_none()
+                        && grp.alts.iter().all(|a| {
+                            a.elems.len() == 1
+                                && a.elems[0].binding.is_none()
+                                && a.elems[0].quant == AstQuant::One
+                                && matches!(
+                                    a.elems[0].atom.as_ref(),
+                                    crate::ast::owned::EbnfAtom::EbnfIdent(id)
+                                        if schemas.grammar.token_id(id.name.as_str()).is_some()
+                                )
+                        })
+                }
+                _ => false,
+            };
+            if !is_tok_pat {
+                return None;
             }
-            crate::ast::owned::EbnfAtom::EbnfGroup(grp) => {
-                elem.binding.is_none()
-                    && grp.alts.iter().all(|a| {
-                        a.elems.len() == 1
-                            && a.elems[0].binding.is_none()
-                            && a.elems[0].quant == AstQuant::One
-                            && matches!(
-                                a.elems[0].atom.as_ref(),
-                                crate::ast::owned::EbnfAtom::EbnfIdent(id)
-                                    if schemas.grammar.token_id(id.name.as_str()).is_some()
-                            )
-                    })
-            }
-            _ => false,
-        };
-        if !is_tok_pat {
-            return None;
         }
     }
 
@@ -958,62 +1131,66 @@ fn try_check_pure_token_arms(
 
     let mut typed_arms = Vec::with_capacity(arms_body.arms.len());
     for arm in &arms_body.arms {
-        let elem = &arm.pattern[0];
         let mut pats = Vec::new();
         let mut bound_tok: Option<String> = None;
-        match elem.atom.as_ref() {
-            crate::ast::owned::EbnfAtom::EbnfWildcard(_) => {
-                if let Some(b) = elem.binding {
-                    let bname = b.as_str().to_owned();
-                    bound_tok = Some(bname.clone());
-                    pats.push(TypedTokenPat::BindAny(bname));
-                } else {
-                    pats.push(TypedTokenPat::Any);
-                }
-            }
-            crate::ast::owned::EbnfAtom::EbnfIdent(id) => {
-                let name = id.name.as_str();
-                if let Some(tok_id) = schemas.grammar.token_id(name) {
-                    if let Some(allowed) = &allowed_tokens
-                        && !allowed.contains(&tok_id)
-                    {
-                        checker.diags.error(
-                            "dbt_lower::E113",
-                            id.span,
-                            format!(
-                                "token `{name}` does not appear in grammar rule `{}`",
-                                g4_rule.name
-                            ),
-                            "token not in rule",
-                        );
+        let all_elems = std::iter::once(&arm.pattern[0])
+            .chain(arm.extra_patterns.iter().map(|e| &e.pattern[0]));
+        for elem in all_elems {
+            match elem.atom.as_ref() {
+                crate::ast::owned::EbnfAtom::EbnfWildcard(_) => {
+                    if let Some(b) = elem.binding {
+                        let bname = b.as_str().to_owned();
+                        bound_tok = Some(bname.clone());
+                        pats.push(TypedTokenPat::BindAny(bname));
+                    } else {
+                        pats.push(TypedTokenPat::Any);
                     }
-                    pats.push(TypedTokenPat::Token(tok_id));
                 }
-            }
-            crate::ast::owned::EbnfAtom::EbnfGroup(grp) => {
-                for a in &grp.alts {
-                    if let crate::ast::owned::EbnfAtom::EbnfIdent(id) = a.elems[0].atom.as_ref() {
-                        let name = id.name.as_str();
-                        if let Some(tok_id) = schemas.grammar.token_id(name) {
-                            if let Some(allowed) = &allowed_tokens
-                                && !allowed.contains(&tok_id)
-                            {
-                                checker.diags.error(
-                                    "dbt_lower::E113",
-                                    id.span,
-                                    format!(
-                                        "token `{name}` does not appear in grammar rule `{}`",
-                                        g4_rule.name
-                                    ),
-                                    "token not in rule",
-                                );
+                crate::ast::owned::EbnfAtom::EbnfIdent(id) => {
+                    let name = id.name.as_str();
+                    if let Some(tok_id) = schemas.grammar.token_id(name) {
+                        if let Some(allowed) = &allowed_tokens
+                            && !allowed.contains(&tok_id)
+                        {
+                            checker.diags.error(
+                                "dbt_lower::E113",
+                                id.span,
+                                format!(
+                                    "token `{name}` does not appear in grammar rule `{}`",
+                                    g4_rule.name
+                                ),
+                                "token not in rule",
+                            );
+                        }
+                        pats.push(TypedTokenPat::Token(tok_id));
+                    }
+                }
+                crate::ast::owned::EbnfAtom::EbnfGroup(grp) => {
+                    for a in &grp.alts {
+                        if let crate::ast::owned::EbnfAtom::EbnfIdent(id) = a.elems[0].atom.as_ref()
+                        {
+                            let name = id.name.as_str();
+                            if let Some(tok_id) = schemas.grammar.token_id(name) {
+                                if let Some(allowed) = &allowed_tokens
+                                    && !allowed.contains(&tok_id)
+                                {
+                                    checker.diags.error(
+                                        "dbt_lower::E113",
+                                        id.span,
+                                        format!(
+                                            "token `{name}` does not appear in grammar rule `{}`",
+                                            g4_rule.name
+                                        ),
+                                        "token not in rule",
+                                    );
+                                }
+                                pats.push(TypedTokenPat::Token(tok_id));
                             }
-                            pats.push(TypedTokenPat::Token(tok_id));
                         }
                     }
                 }
+                _ => {}
             }
-            _ => {}
         }
 
         checker.push_scope();
@@ -1032,7 +1209,7 @@ fn try_check_pure_token_arms(
     Some(TypedRuleKind::TokenMap { arms: typed_arms })
 }
 
-fn propagate_fallibility(rules: &mut [TypedRule]) {
+fn propagate_fallibility(rules: &mut [TypedRule], local_fns: &mut [TypedLocalFn]) {
     let mut changed = true;
     while changed {
         changed = false;
@@ -1043,9 +1220,30 @@ fn propagate_fallibility(rules: &mut [TypedRule]) {
             let callee_fallible = rules[idx]
                 .callees
                 .iter()
-                .any(|callee_id| rules[callee_id.0].fallible);
+                .any(|callee_id| rules[callee_id.0].fallible)
+                || rules[idx]
+                    .local_callees
+                    .iter()
+                    .any(|fn_id| local_fns[fn_id.0].fallible);
             if callee_fallible {
                 rules[idx].fallible = true;
+                changed = true;
+            }
+        }
+        for idx in 0..local_fns.len() {
+            if local_fns[idx].fallible {
+                continue;
+            }
+            let callee_fallible = local_fns[idx]
+                .callees
+                .iter()
+                .any(|callee_id| rules[callee_id.0].fallible)
+                || local_fns[idx]
+                    .local_callees
+                    .iter()
+                    .any(|fn_id| local_fns[fn_id.0].fallible);
+            if callee_fallible {
+                local_fns[idx].fallible = true;
                 changed = true;
             }
         }

@@ -97,6 +97,32 @@ where
     assigned
 }
 {%- endif %}
+{%- for f in local_fns %}
+
+/// Private `.lower` helper `{{ f.source_name }}`.
+#[allow(
+    unused_variables,
+    unused_mut,
+    unused_qualifications,
+    unused_parens,
+    unreachable_code,
+    unreachable_patterns,
+    dead_code,
+    non_snake_case,
+    clippy::all,
+    clippy::pedantic
+)]
+fn {{ f.fn_name }}<'i, 'p, 'a, C>(
+    ctx: &C,
+    __cur_node: &'p dyn dbt_antlr_runtime::parser_rule_context::ParserRuleContext<'i, 'p>{{ f.extra_params }},
+) -> {{ f.ret_ty }}
+where
+    'i: 'p,
+    C: {{ trait_name }}<'i, 'a> + ?Sized,
+{
+{{ f.body -}}
+}
+{%- endfor %}
 {%- for r in rule_fns %}
 
 /// Lowers grammar rule `{{ r.grammar_rule_name }}`.
@@ -109,7 +135,8 @@ where
     unreachable_patterns,
     dead_code,
     non_snake_case,
-    clippy::all
+    clippy::all,
+    clippy::pedantic
 )]
 pub fn {{ r.fn_name }}<'i, 'p, 'a, C>(
     ctx: &C,

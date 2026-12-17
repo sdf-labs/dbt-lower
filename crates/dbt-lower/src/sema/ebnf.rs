@@ -12,7 +12,9 @@ use crate::diag::DiagCollector;
 use crate::projection::{CompiledRuleAutomaton, ElemLeafRange};
 use crate::schemas::{GrammarSchema, TOKEN_EOF};
 
-use super::types::{BoundSlot, SlotCapture, Ty};
+use super::types::{
+    BoundSlot, ChoiceConstraints, GroupCard, RuleId, SlotCapture, TupleChoiceConstraints, Ty,
+};
 
 /// Result of aligning one `.lower` arm pattern against a `.g4` rule.
 #[derive(Debug)]
@@ -22,6 +24,7 @@ pub(crate) struct AlignedArm {
     pub(crate) wildcard_binding: Option<String>,
     pub(crate) is_catch_all: bool,
     pub(crate) slots: Vec<BoundSlot>,
+    pub(crate) choice_constraints: ChoiceConstraints,
 }
 
 /// Checks whether a `.g4` alternative matches a single terminal token or token set.
@@ -106,7 +109,7 @@ impl ContextCard {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct RawBind {
     name: String,
     span: Span,
@@ -119,9 +122,18 @@ struct RawBind {
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum RawBindKind {
     Rule(usize),
+    RuleUnion(Vec<(usize, Vec<usize>)>),
     Token,
     TokenSet(Vec<i32>),
     PresenceGroup,
+    TupleGroup {
+        leaf_start: usize,
+        leaf_end: usize,
+        internal_follow: Vec<Vec<usize>>,
+        inner_binds: Vec<RawBind>,
+        inner_constraints: ChoiceConstraints,
+    },
+    Incompatible(Span),
 }
 
 #[derive(Clone, Debug)]
@@ -152,6 +164,8 @@ enum AlignMismatch {
 struct AlignOk {
     binds: Vec<RawBind>,
     unaccounted: Vec<UnaccountedElem>,
+    constraints: ChoiceConstraints,
+    has_explicit_discard: bool,
 }
 fn active_binding(pe: &EbnfElem) -> Option<dbt_asdl::Identifier> {
     pe.binding.filter(|id| id.as_str() != "_")
@@ -254,6 +268,7 @@ fn align_labeled_arm(
             wildcard_binding: None,
             is_catch_all: false,
             slots: Vec::new(),
+            choice_constraints: ChoiceConstraints::default(),
         });
     }
 
@@ -276,6 +291,7 @@ fn align_labeled_arm(
                 wildcard_binding: None,
                 is_catch_all: false,
                 slots,
+                choice_constraints: ok.constraints,
             })
         }
         Err((_matched, mismatch)) => {
@@ -335,6 +351,7 @@ fn try_catch_all_arm(
                     wildcard_binding: Some(tok_name.as_str().to_owned()),
                     is_catch_all: true,
                     slots: Vec::new(),
+                    choice_constraints: ChoiceConstraints::default(),
                 }));
             }
 
@@ -349,6 +366,7 @@ fn try_catch_all_arm(
                     wildcard_binding: None,
                     is_catch_all: true,
                     slots: Vec::new(),
+                    choice_constraints: ChoiceConstraints::default(),
                 }));
             }
             None
@@ -363,6 +381,7 @@ fn try_catch_all_arm(
                 wildcard_binding: None,
                 is_catch_all: true,
                 slots: Vec::new(),
+                choice_constraints: ChoiceConstraints::default(),
             }))
         }
         _ => None,
@@ -424,6 +443,7 @@ fn align_unlabeled_arm(
                 wildcard_binding: None,
                 is_catch_all: false,
                 slots,
+                choice_constraints: first_ok.constraints,
             });
         }
 
@@ -439,6 +459,7 @@ fn align_unlabeled_arm(
                 wildcard_binding: None,
                 is_catch_all: false,
                 slots,
+                choice_constraints: ok.constraints,
             });
         }
 
@@ -454,6 +475,7 @@ fn align_unlabeled_arm(
                 wildcard_binding: None,
                 is_catch_all: false,
                 slots: Vec::new(),
+                choice_constraints: ChoiceConstraints::default(),
             });
         }
 
@@ -525,6 +547,8 @@ fn align_sequence(
 
     let mut binds = Vec::new();
     let mut unaccounted = Vec::new();
+    let mut constraints = ChoiceConstraints::default();
+    let mut has_explicit_discard = false;
     let mut gi = 0usize;
     let mut matched = 0usize;
 
@@ -533,7 +557,12 @@ fn align_sequence(
             if pi + 1 != pat_elems.len() {
                 return Err((matched, AlignMismatch::ExtraPatElem { pat_span: pe.span }));
             }
-            return Ok(AlignOk { binds, unaccounted });
+            return Ok(AlignOk {
+                binds,
+                unaccounted,
+                constraints,
+                has_explicit_discard: true,
+            });
         }
 
         let Some(&(_, ge, glr)) = sig_g4.get(gi) else {
@@ -544,6 +573,13 @@ fn align_sequence(
             align_elem(pe, ge, glr, card, inside_bound, grammar).map_err(|m| (matched, m))?;
         binds.extend(elem_ok.binds);
         unaccounted.extend(elem_ok.unaccounted);
+        constraints
+            .non_all_none
+            .extend(elem_ok.constraints.non_all_none);
+        constraints
+            .mutually_exclusive
+            .extend(elem_ok.constraints.mutually_exclusive);
+        has_explicit_discard |= elem_ok.has_explicit_discard;
         gi += 1;
         matched += 1;
     }
@@ -559,9 +595,44 @@ fn align_sequence(
         ));
     }
 
-    Ok(AlignOk { binds, unaccounted })
+    Ok(AlignOk {
+        binds,
+        unaccounted,
+        constraints,
+        has_explicit_discard,
+    })
 }
 
+fn unwrap_trivial_g4_elem<'a>(
+    mut ge: &'a Element,
+    mut glr: &'a ElemLeafRange,
+) -> (&'a Element, &'a ElemLeafRange, G4Quant) {
+    let mut cur_quant = ge.quantifier;
+    while let ElementKind::Block(b) = &ge.kind
+        && b.alternatives.len() == 1
+        && glr.block_alts.len() == 1
+    {
+        let sig: Vec<(&Element, &ElemLeafRange)> = b.alternatives[0]
+            .elements
+            .iter()
+            .zip(glr.block_alts[0].iter())
+            .filter(|(e, _)| !is_transparent(&e.kind))
+            .collect();
+        if sig.len() != 1 {
+            break;
+        }
+        let (inner_ge, inner_glr) = sig[0];
+        let ((G4Quant::One, combined) | (combined, G4Quant::One)) =
+            (cur_quant, inner_ge.quantifier)
+        else {
+            break;
+        };
+        ge = inner_ge;
+        glr = inner_glr;
+        cur_quant = combined;
+    }
+    (ge, glr, cur_quant)
+}
 fn align_elem(
     pe: &EbnfElem,
     ge: &Element,
@@ -595,10 +666,19 @@ fn align_elem(
         return Ok(AlignOk {
             binds,
             unaccounted: Vec::new(),
+            constraints: ChoiceConstraints::default(),
+            has_explicit_discard: true,
         });
     }
 
-    if !quants_match(pe.quant, ge.quantifier) {
+    let (ge, glr, g4_quant) = if matches!(pe.atom.as_ref(), EbnfAtom::EbnfGroup(grp) if grp.alts.len() == 1)
+    {
+        (ge, glr, ge.quantifier)
+    } else {
+        unwrap_trivial_g4_elem(ge, glr)
+    };
+
+    if !quants_match(pe.quant, g4_quant) {
         return Err(AlignMismatch::MismatchAt {
             pat_span: pe.span,
             g4_elem_desc: describe_g4_elem(ge, grammar),
@@ -610,11 +690,12 @@ fn align_elem(
         });
     }
 
-    let eff_card = outer_card.combine(ge.quantifier);
+    let eff_card = outer_card.combine(g4_quant);
     let is_bound = pe.binding.is_some() || inside_bound;
     let mut binds = Vec::new();
     let mut unaccounted = Vec::new();
-
+    let mut constraints = ChoiceConstraints::default();
+    let mut has_explicit_discard = pe.binding.is_some();
     match (pe.atom.as_ref(), &ge.kind) {
         (EbnfAtom::EbnfIdent(id), ElementKind::RuleCall(rc)) if id.name.as_str() == rc.name => {
             if let Some(binding) = active_binding(pe) {
@@ -653,7 +734,7 @@ fn align_elem(
                 });
             } else if !is_bound
                 && (grammar.is_value_token(t.token_type)
-                    || matches!(ge.quantifier, G4Quant::Optional { .. }))
+                    || matches!(g4_quant, G4Quant::Optional { .. }))
             {
                 unaccounted.push(UnaccountedElem {
                     description: describe_g4_elem(ge, grammar),
@@ -701,6 +782,13 @@ fn align_elem(
             let block_ok = align_block_group(pe, grp, block, glr, eff_card, is_bound, grammar)?;
             binds.extend(block_ok.binds);
             unaccounted.extend(block_ok.unaccounted);
+            constraints
+                .non_all_none
+                .extend(block_ok.constraints.non_all_none);
+            constraints
+                .mutually_exclusive
+                .extend(block_ok.constraints.mutually_exclusive);
+            has_explicit_discard |= block_ok.has_explicit_discard;
         }
         _ => {
             return Err(AlignMismatch::MismatchAt {
@@ -712,7 +800,12 @@ fn align_elem(
         }
     }
 
-    Ok(AlignOk { binds, unaccounted })
+    Ok(AlignOk {
+        binds,
+        unaccounted,
+        constraints,
+        has_explicit_discard,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -764,7 +857,12 @@ fn align_positive_set(
             pat_span: pe.span,
         });
     }
-    Ok(AlignOk { binds, unaccounted })
+    Ok(AlignOk {
+        binds,
+        unaccounted,
+        constraints: ChoiceConstraints::default(),
+        has_explicit_discard: pe.binding.is_some(),
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -817,7 +915,274 @@ fn align_negated_set(
             pat_span: pe.span,
         });
     }
-    Ok(AlignOk { binds, unaccounted })
+    Ok(AlignOk {
+        binds,
+        unaccounted,
+        constraints: ChoiceConstraints::default(),
+        has_explicit_discard: pe.binding.is_some(),
+    })
+}
+
+fn combine_cards(outer: ContextCard, inner: ContextCard) -> ContextCard {
+    match (outer, inner) {
+        (ContextCard::List, _) | (_, ContextCard::List) => ContextCard::List,
+        (ContextCard::Optional, _) | (_, ContextCard::Optional) => ContextCard::Optional,
+        (ContextCard::One, ContextCard::One) => ContextCard::One,
+    }
+}
+
+fn merge_rule_union_entries(
+    base: &mut Vec<(usize, Vec<usize>)>,
+    rule_index: usize,
+    leaves: &[usize],
+) {
+    if let Some((_, existing)) = base.iter_mut().find(|(r, _)| *r == rule_index) {
+        existing.extend_from_slice(leaves);
+        existing.sort_unstable();
+        existing.dedup();
+    } else {
+        let mut ls = leaves.to_vec();
+        ls.sort_unstable();
+        ls.dedup();
+        base.push((rule_index, ls));
+    }
+}
+
+fn merge_raw_bind_into(acc: &mut RawBind, next: RawBind) {
+    if next.explicit_list || next.card == ContextCard::List {
+        acc.explicit_list = acc.explicit_list || next.explicit_list;
+    }
+    let acc_leaves = std::mem::take(&mut acc.leaves);
+    let next_leaves = next.leaves;
+    let next_span = next.span;
+    let mut combined_leaves = acc_leaves.clone();
+    combined_leaves.extend_from_slice(&next_leaves);
+    combined_leaves.sort_unstable();
+    combined_leaves.dedup();
+
+    let new_kind = match (&acc.kind, next.kind) {
+        (RawBindKind::Incompatible(sp), _) => RawBindKind::Incompatible(*sp),
+        (_, RawBindKind::Incompatible(sp)) => RawBindKind::Incompatible(sp),
+        (RawBindKind::Rule(r1), RawBindKind::Rule(r2)) => {
+            if *r1 == r2 {
+                RawBindKind::Rule(*r1)
+            } else {
+                let mut entries = Vec::new();
+                merge_rule_union_entries(&mut entries, *r1, &acc_leaves);
+                merge_rule_union_entries(&mut entries, r2, &next_leaves);
+                RawBindKind::RuleUnion(entries)
+            }
+        }
+        (RawBindKind::RuleUnion(entries), RawBindKind::Rule(r2)) => {
+            let mut merged = entries.clone();
+            merge_rule_union_entries(&mut merged, r2, &next_leaves);
+            RawBindKind::RuleUnion(merged)
+        }
+        (RawBindKind::Rule(r1), RawBindKind::RuleUnion(entries)) => {
+            let mut merged = Vec::new();
+            merge_rule_union_entries(&mut merged, *r1, &acc_leaves);
+            for (r, ls) in entries {
+                merge_rule_union_entries(&mut merged, r, &ls);
+            }
+            RawBindKind::RuleUnion(merged)
+        }
+        (RawBindKind::RuleUnion(e1), RawBindKind::RuleUnion(e2)) => {
+            let mut merged = e1.clone();
+            for (r, ls) in e2 {
+                merge_rule_union_entries(&mut merged, r, &ls);
+            }
+            RawBindKind::RuleUnion(merged)
+        }
+        (RawBindKind::TokenSet(a), RawBindKind::TokenSet(b)) => {
+            let mut union: BTreeSet<i32> = a.iter().copied().collect();
+            union.extend(b);
+            RawBindKind::TokenSet(union.into_iter().collect())
+        }
+        (
+            RawBindKind::Token | RawBindKind::TokenSet(_),
+            RawBindKind::Token | RawBindKind::TokenSet(_),
+        ) => RawBindKind::Token,
+        (RawBindKind::PresenceGroup, RawBindKind::PresenceGroup) => RawBindKind::PresenceGroup,
+        _ => RawBindKind::Incompatible(next_span),
+    };
+    acc.kind = new_kind;
+    acc.leaves = combined_leaves;
+}
+
+fn try_extract_outer_rule_choice(
+    grp: &crate::ast::owned::ebnf_atom::EbnfGroup,
+    block: &dbt_antlr_codegen::inspect::Block,
+    glr: &ElemLeafRange,
+) -> Option<RawBindKind> {
+    if block.alternatives.len() < 2 || grp.alts.len() != block.alternatives.len() {
+        return None;
+    }
+    let mut entries: Vec<(usize, Vec<usize>)> = Vec::new();
+    for ((pat_alt, g4_alt), alt_ranges) in grp
+        .alts
+        .iter()
+        .zip(block.alternatives.iter())
+        .zip(glr.block_alts.iter())
+    {
+        if pat_alt.elems.len() != 1
+            || pat_alt.elems[0].binding.is_some()
+            || pat_alt.elems[0].quant != AstQuant::One
+        {
+            return None;
+        }
+        let EbnfAtom::EbnfIdent(pat_id) = pat_alt.elems[0].atom.as_ref() else {
+            return None;
+        };
+        let sig: Vec<(&Element, &ElemLeafRange)> = g4_alt
+            .elements
+            .iter()
+            .zip(alt_ranges.iter())
+            .filter(|(e, _)| !is_transparent(&e.kind))
+            .collect();
+        if sig.len() != 1 || sig[0].0.quantifier != G4Quant::One {
+            return None;
+        }
+        let ElementKind::RuleCall(rc) = &sig[0].0.kind else {
+            return None;
+        };
+        if rc.name != pat_id.name.as_str() {
+            return None;
+        }
+        let leaves: Vec<usize> = sig[0].1.leaves.clone().collect();
+        merge_rule_union_entries(&mut entries, rc.rule_index, &leaves);
+    }
+    if entries.len() == 1 {
+        Some(RawBindKind::Rule(entries[0].0))
+    } else {
+        Some(RawBindKind::RuleUnion(entries))
+    }
+}
+
+fn merge_choice_branches(
+    branch_oks: Vec<AlignOk>,
+    outer_card: ContextCard,
+) -> (Vec<RawBind>, ChoiceConstraints, Vec<UnaccountedElem>) {
+    let k = branch_oks.len();
+    let mut unaccounted = Vec::new();
+    let mut order: Vec<String> = Vec::new();
+    let mut per_branch: Vec<HashMap<String, RawBind>> = Vec::with_capacity(k);
+
+    for ok in branch_oks {
+        unaccounted.extend(ok.unaccounted);
+        let mut bmap: HashMap<String, RawBind> = HashMap::new();
+        for rb in ok.binds {
+            if !order.contains(&rb.name) {
+                order.push(rb.name.clone());
+            }
+            if let Some(existing) = bmap.get_mut(&rb.name) {
+                existing.card = ContextCard::List;
+                merge_raw_bind_into(existing, rb);
+            } else {
+                bmap.insert(rb.name.clone(), rb);
+            }
+        }
+        per_branch.push(bmap);
+    }
+
+    let mut merged_binds = Vec::with_capacity(order.len());
+    let mut opt_branches: HashMap<String, BTreeSet<usize>> = HashMap::new();
+    let mut always_opt_per_branch: Vec<Vec<String>> = vec![Vec::new(); k];
+
+    for name in &order {
+        let mut present: BTreeSet<usize> = BTreeSet::new();
+        let mut any_list = false;
+        let mut all_one = true;
+        let mut acc: Option<RawBind> = None;
+
+        for (bi, bmap) in per_branch.iter().enumerate() {
+            if let Some(rb) = bmap.get(name) {
+                present.insert(bi);
+                if rb.card == ContextCard::List || rb.explicit_list {
+                    any_list = true;
+                }
+                if rb.card != ContextCard::One || rb.explicit_list {
+                    all_one = false;
+                }
+                if let Some(a) = &mut acc {
+                    merge_raw_bind_into(a, rb.clone());
+                } else {
+                    acc = Some(rb.clone());
+                }
+            }
+        }
+
+        let choice_card = if any_list {
+            ContextCard::List
+        } else if present.len() == k && all_one {
+            ContextCard::One
+        } else {
+            ContextCard::Optional
+        };
+        let final_card = combine_cards(outer_card, choice_card);
+
+        if final_card == ContextCard::Optional {
+            opt_branches.insert(name.clone(), present.clone());
+            for &bi in &present {
+                let rb = &per_branch[bi][name];
+                if rb.card == ContextCard::One && !rb.explicit_list {
+                    always_opt_per_branch[bi].push(name.clone());
+                }
+            }
+        }
+
+        let mut merged = acc.expect("binding present in at least one branch");
+        merged.card = final_card;
+        merged_binds.push(merged);
+    }
+
+    let mut constraints = ChoiceConstraints::default();
+    if outer_card != ContextCard::List {
+        let opt_names: Vec<&String> = order
+            .iter()
+            .filter(|n| opt_branches.contains_key(n.as_str()))
+            .collect();
+        for i in 0..opt_names.len() {
+            for j in (i + 1)..opt_names.len() {
+                let a = opt_names[i];
+                let b = opt_names[j];
+                if opt_branches[a].is_disjoint(&opt_branches[b]) {
+                    constraints.mutually_exclusive.push((a.clone(), b.clone()));
+                }
+            }
+        }
+    }
+
+    if outer_card == ContextCard::One && always_opt_per_branch.iter().all(|v| !v.is_empty()) {
+        let mut combos: Vec<Vec<String>> = vec![Vec::new()];
+        for branch_choices in &always_opt_per_branch {
+            let mut next = Vec::new();
+            for c in &combos {
+                for name in branch_choices {
+                    let mut extended = c.clone();
+                    if !extended.contains(name) {
+                        extended.push(name.clone());
+                    }
+                    next.push(extended);
+                    if next.len() >= 16 {
+                        break;
+                    }
+                }
+                if next.len() >= 16 {
+                    break;
+                }
+            }
+            combos = next;
+        }
+        for mut combo in combos {
+            combo.sort();
+            combo.dedup();
+            if combo.len() >= 2 && !constraints.non_all_none.contains(&combo) {
+                constraints.non_all_none.push(combo);
+            }
+        }
+    }
+
+    (merged_binds, constraints, unaccounted)
 }
 
 fn align_block_group(
@@ -859,7 +1224,30 @@ fn align_block_group(
                 pat_span: pe.span,
             });
         }
-        return Ok(AlignOk { binds, unaccounted });
+        return Ok(AlignOk {
+            binds,
+            unaccounted,
+            constraints: ChoiceConstraints::default(),
+            has_explicit_discard: pe.binding.is_some(),
+        });
+    }
+
+    if let Some(binding) = active_binding(pe)
+        && let Some(rule_choice_kind) = try_extract_outer_rule_choice(grp, block, glr)
+    {
+        return Ok(AlignOk {
+            binds: vec![RawBind {
+                name: binding.as_str().to_owned(),
+                span: pe.span,
+                kind: rule_choice_kind,
+                card: eff_card,
+                explicit_list: pe.bind_kind == Some(BindKind::List),
+                leaves: glr.leaves.clone().collect(),
+            }],
+            unaccounted: Vec::new(),
+            constraints: ChoiceConstraints::default(),
+            has_explicit_discard: true,
+        });
     }
 
     if grp.alts.len() != block.alternatives.len() {
@@ -875,15 +1263,16 @@ fn align_block_group(
         });
     }
 
-    let mut binds = Vec::new();
-    let mut unaccounted = Vec::new();
+    let outer_binding = active_binding(pe);
     let multi_branch = block.alternatives.len() > 1;
-    let branch_card = if multi_branch && eff_card == ContextCard::One {
-        ContextCard::Optional
+    let inner_card = if outer_binding.is_some() || multi_branch {
+        ContextCard::One
     } else {
         eff_card
     };
+    let pass_inside_bound = outer_binding.is_none() && is_bound;
 
+    let mut branch_oks = Vec::with_capacity(block.alternatives.len());
     for ((pat_alt, g4_alt), alt_ranges) in grp
         .alts
         .iter()
@@ -894,30 +1283,74 @@ fn align_block_group(
             &pat_alt.elems,
             &g4_alt.elements,
             alt_ranges,
-            branch_card,
-            is_bound,
+            inner_card,
+            pass_inside_bound,
             grammar,
         )
         .map_err(|(_, m)| m)?;
-        binds.extend(sub.binds);
-        unaccounted.extend(sub.unaccounted);
+        branch_oks.push(sub);
     }
 
-    if let Some(binding) = active_binding(pe) {
-        binds.push(RawBind {
-            name: binding.as_str().to_owned(),
-            span: pe.span,
-            kind: RawBindKind::PresenceGroup,
-            card: eff_card,
-            explicit_list: pe.bind_kind == Some(BindKind::List),
-            leaves: glr.leaves.clone().collect(),
+    if let Some(binding) = outer_binding {
+        let any_inner_binds = branch_oks.iter().any(|ok| !ok.binds.is_empty());
+        if !any_inner_binds {
+            return Ok(AlignOk {
+                binds: vec![RawBind {
+                    name: binding.as_str().to_owned(),
+                    span: pe.span,
+                    kind: RawBindKind::PresenceGroup,
+                    card: eff_card,
+                    explicit_list: pe.bind_kind == Some(BindKind::List),
+                    leaves: glr.leaves.clone().collect(),
+                }],
+                unaccounted: Vec::new(),
+                constraints: ChoiceConstraints::default(),
+                has_explicit_discard: true,
+            });
+        }
+        let (inner_binds, inner_constraints, unaccounted) = if multi_branch {
+            merge_choice_branches(branch_oks, ContextCard::One)
+        } else {
+            let only = branch_oks.into_iter().next().expect("single branch");
+            (only.binds, only.constraints, only.unaccounted)
+        };
+        return Ok(AlignOk {
+            binds: vec![RawBind {
+                name: binding.as_str().to_owned(),
+                span: pe.span,
+                kind: RawBindKind::TupleGroup {
+                    leaf_start: glr.leaves.start,
+                    leaf_end: glr.leaves.end,
+                    internal_follow: glr.internal_follow.clone(),
+                    inner_binds,
+                    inner_constraints,
+                },
+                card: eff_card,
+                explicit_list: pe.bind_kind == Some(BindKind::List),
+                leaves: glr.leaves.clone().collect(),
+            }],
+            unaccounted,
+            constraints: ChoiceConstraints::default(),
+            has_explicit_discard: true,
         });
-    } else if !is_bound
+    }
+
+    let any_inner_discard = branch_oks.iter().any(|ok| ok.has_explicit_discard);
+    let (binds, constraints, mut unaccounted) = if multi_branch {
+        merge_choice_branches(branch_oks, eff_card)
+    } else {
+        let only = branch_oks.into_iter().next().expect("single branch");
+        (only.binds, only.constraints, only.unaccounted)
+    };
+
+    if !is_bound
         && binds.is_empty()
-        && (eff_card != ContextCard::One || block.alternatives.len() > 1)
+        && !any_inner_discard
+        && unaccounted.is_empty()
+        && (eff_card != ContextCard::One || multi_branch)
     {
         unaccounted.push(UnaccountedElem {
-            description: if block.alternatives.len() > 1 {
+            description: if multi_branch {
                 "choice group".to_owned()
             } else {
                 "optional/repeated group".to_owned()
@@ -927,7 +1360,12 @@ fn align_block_group(
         });
     }
 
-    Ok(AlignOk { binds, unaccounted })
+    Ok(AlignOk {
+        binds,
+        unaccounted,
+        constraints,
+        has_explicit_discard: any_inner_discard || pe.binding.is_some(),
+    })
 }
 
 fn infer_g4_bind_kind(kind: &ElementKind) -> RawBindKind {
@@ -1007,51 +1445,28 @@ fn finalize_bindings(
 
     let mut slots = Vec::with_capacity(order.len());
     for name in order {
-        let items = &grouped[&name];
-        let first = &items[0];
-        let mut leaves = Vec::new();
-        let mut is_list = items.len() > 1 || first.explicit_list || first.card == ContextCard::List;
-        let mut is_opt = first.card == ContextCard::Optional;
-        let mut merged_kind = first.kind.clone();
+        let items = grouped.remove(&name).expect("grouped entry");
+        let is_multi_occ = items.len() > 1;
+        let mut iter = items.into_iter();
+        let mut merged = iter.next().expect("non-empty group");
+        let mut is_list = is_multi_occ || merged.explicit_list || merged.card == ContextCard::List;
+        let mut is_opt = merged.card == ContextCard::Optional;
 
-        for item in items {
+        for item in iter {
             if item.explicit_list || item.card == ContextCard::List {
                 is_list = true;
             }
             if item.card == ContextCard::Optional {
                 is_opt = true;
             }
-            leaves.extend_from_slice(&item.leaves);
-            if item.kind != merged_kind {
-                match (&merged_kind, &item.kind) {
-                    (RawBindKind::TokenSet(a), RawBindKind::TokenSet(b)) => {
-                        let mut union: BTreeSet<i32> = a.iter().copied().collect();
-                        union.extend(b.iter().copied());
-                        merged_kind = RawBindKind::TokenSet(union.into_iter().collect());
-                    }
-                    (
-                        RawBindKind::Token | RawBindKind::TokenSet(_),
-                        RawBindKind::Token | RawBindKind::TokenSet(_),
-                    ) => {
-                        merged_kind = RawBindKind::Token;
-                    }
-                    _ => {
-                        diags.error(
-                            "dbt_lower::E104",
-                            item.span,
-                            format!(
-                                "binding `{name}` merges incompatible EBNF elements in the same arm"
-                            ),
-                            "incompatible repeated binding",
-                        );
-                    }
-                }
-            }
+            merge_raw_bind_into(&mut merged, item);
         }
-        leaves.sort_unstable();
-        leaves.dedup();
+        merged.leaves.sort_unstable();
+        merged.leaves.dedup();
+        let leaves = merged.leaves;
+        let first_span = merged.span;
 
-        let (ty, capture) = match merged_kind {
+        let (ty, capture) = match merged.kind {
             RawBindKind::Rule(rule_index) => {
                 if is_list {
                     (
@@ -1068,6 +1483,25 @@ fn finalize_bindings(
                         Ty::CstRule(rule_index),
                         SlotCapture::SingleRule { rule_index, leaves },
                     )
+                }
+            }
+            RawBindKind::RuleUnion(raw_entries) => {
+                let entries: Vec<(usize, RuleId, Vec<usize>)> = raw_entries
+                    .into_iter()
+                    .map(|(r, ls)| (r, RuleId(usize::MAX), ls))
+                    .collect();
+                if is_list {
+                    (
+                        Ty::List(Box::new(Ty::Error)),
+                        SlotCapture::ListRuleUnion { entries },
+                    )
+                } else if is_opt {
+                    (
+                        Ty::Option(Box::new(Ty::Error)),
+                        SlotCapture::OptionalRuleUnion { entries },
+                    )
+                } else {
+                    (Ty::Error, SlotCapture::SingleRuleUnion { entries })
                 }
             }
             RawBindKind::Token => {
@@ -1115,12 +1549,82 @@ fn finalize_bindings(
                     )
                 }
             }
+            RawBindKind::TupleGroup {
+                leaf_start,
+                leaf_end,
+                internal_follow,
+                inner_binds,
+                inner_constraints,
+            } => {
+                let fields = finalize_bindings(inner_binds, arm_span, grammar, diags);
+                let idx_by_name: HashMap<&str, usize> = fields
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| (f.name.as_str(), i))
+                    .collect();
+                let mut constraints = TupleChoiceConstraints::default();
+                for group in &inner_constraints.non_all_none {
+                    let cols: Option<Vec<usize>> = group
+                        .iter()
+                        .map(|n| idx_by_name.get(n.as_str()).copied())
+                        .collect();
+                    if let Some(cols) = cols
+                        && cols.len() >= 2
+                    {
+                        constraints.non_all_none.push(cols);
+                    }
+                }
+                for (a, b) in &inner_constraints.mutually_exclusive {
+                    if let (Some(&ia), Some(&ib)) =
+                        (idx_by_name.get(a.as_str()), idx_by_name.get(b.as_str()))
+                    {
+                        constraints.mutually_exclusive.push((ia, ib));
+                    }
+                }
+                let card = if is_list {
+                    GroupCard::List
+                } else if is_opt {
+                    GroupCard::Optional
+                } else {
+                    GroupCard::One
+                };
+                let elem_ty = if fields.len() == 1 {
+                    fields[0].ty.clone()
+                } else {
+                    Ty::Tuple(fields.iter().map(|f| f.ty.clone()).collect())
+                };
+                let group_ty = match card {
+                    GroupCard::One => elem_ty,
+                    GroupCard::Optional => Ty::Option(Box::new(elem_ty)),
+                    GroupCard::List => Ty::List(Box::new(elem_ty)),
+                };
+                (
+                    group_ty,
+                    SlotCapture::TupleGroup {
+                        card,
+                        leaf_start,
+                        leaf_end,
+                        internal_follow,
+                        fields,
+                        constraints,
+                    },
+                )
+            }
+            RawBindKind::Incompatible(bad_span) => {
+                diags.error(
+                    "dbt_lower::E104",
+                    bad_span,
+                    format!("binding `{name}` merges incompatible EBNF elements in the same arm"),
+                    "incompatible repeated binding",
+                );
+                (Ty::Error, SlotCapture::SingleToken { leaves })
+            }
         };
 
         let _ = (arm_span, grammar);
         slots.push(BoundSlot {
             name,
-            span: first.span,
+            span: first_span,
             ty,
             capture,
         });

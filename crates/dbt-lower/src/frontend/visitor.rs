@@ -179,6 +179,28 @@ impl<'s> AstBuilder<'s> {
                     span,
                 }))
             }
+            DeclContextAll::LocalFnDeclContext(c) => {
+                let span = self.span_of(c);
+                let name = self.ident_of(c.name.expect("fn name"));
+                let params = c
+                    .param_list()
+                    .map(|pl| {
+                        pl.param_all()
+                            .into_iter()
+                            .map(|p| self.build_param(p))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let ret = Box::new(self.build_type_ref(c.ret.expect("fn ret")));
+                let body = Box::new(self.build_expr(c.body.expect("fn body")));
+                Decl::LocalFn(Box::new(decl::LocalFn {
+                    name,
+                    params,
+                    ret,
+                    body,
+                    span,
+                }))
+            }
             DeclContextAll::ExternRuleDeclContext(c) => {
                 let span = self.span_of(c);
                 let mods = c.rule_mod_all();
@@ -229,7 +251,17 @@ impl<'s> AstBuilder<'s> {
                 let span = self.span_of(c);
                 let mods = c.rule_mod_all();
                 let (is_entry, is_default) = self.collect_rule_mods(&mods);
-                let name = self.ident_of(c.name.expect("rule name"));
+                let names = match c.target.expect("rule target") {
+                    Unwrap_targetContextAll::UnwrapSingleContext(s) => {
+                        vec![self.ident_of(s.ident().expect("rule ident"))]
+                    }
+                    Unwrap_targetContextAll::UnwrapGroupContext(g) => g
+                        .ident_all()
+                        .into_iter()
+                        .map(|id| self.ident_of(id))
+                        .collect(),
+                    Unwrap_targetContextAll::Error(_) => Vec::new(),
+                };
                 let params = c
                     .rule_params()
                     .map(|rp| {
@@ -240,15 +272,27 @@ impl<'s> AstBuilder<'s> {
                     })
                     .unwrap_or_default();
                 let (ret, body) = self.build_rule_tail(c.rule_tail().expect("rule tail"));
-                Decl::Rule(Box::new(decl::Rule {
-                    is_entry,
-                    is_default,
-                    name,
-                    params,
-                    ret: Box::new(ret),
-                    body: Box::new(body),
-                    span,
-                }))
+                if names.len() == 1 {
+                    Decl::Rule(Box::new(decl::Rule {
+                        is_entry,
+                        is_default,
+                        name: names[0],
+                        params,
+                        ret: Box::new(ret),
+                        body: Box::new(body),
+                        span,
+                    }))
+                } else {
+                    Decl::RuleGroup(Box::new(decl::RuleGroup {
+                        is_entry,
+                        is_default,
+                        names,
+                        params,
+                        ret: Box::new(ret),
+                        body: Box::new(body),
+                        span,
+                    }))
+                }
             }
             DeclContextAll::Error(c) => unreachable!("error decl context: {}", c.get_text()),
         }
@@ -325,37 +369,47 @@ impl<'s> AstBuilder<'s> {
         }
     }
 
-    fn build_rule_arm(&mut self, ctx: &Rule_armContextAll<'_, '_>) -> RuleArm {
-        match ctx {
-            Rule_armContextAll::LabeledRuleArmContext(c) => {
-                let span = self.span_of(c);
-                let alt_label = Some(self.ident_of(c.alt_label.expect("alt label")));
-                let pattern = c
-                    .ebnf_seq()
-                    .map(|s| self.build_ebnf_seq(s))
-                    .unwrap_or_default();
-                let body = Box::new(self.build_expr(c.body.expect("arm body")));
-                RuleArm {
-                    alt_label,
-                    pattern,
-                    body,
-                    span,
+    fn build_rule_arm(&mut self, ctx: &Rule_armContext<'_, '_>) -> RuleArm {
+        let span = self.span_of(ctx);
+        let pats: Vec<(Option<Identifier>, Vec<EbnfElem>, Span)> = ctx
+            .rule_arm_pat_all()
+            .into_iter()
+            .map(|p| match p {
+                Rule_arm_patContextAll::LabeledRuleArmPatContext(c) => {
+                    let pspan = self.span_of(c);
+                    let alt_label = Some(self.ident_of(c.alt_label.expect("alt label")));
+                    let pattern = c
+                        .ebnf_seq()
+                        .map(|s| self.build_ebnf_seq(s))
+                        .unwrap_or_default();
+                    (alt_label, pattern, pspan)
                 }
-            }
-            Rule_armContextAll::UnlabeledRuleArmContext(c) => {
-                let span = self.span_of(c);
-                let pattern = self.build_ebnf_seq(c.pattern.expect("arm pattern"));
-                let body = Box::new(self.build_expr(c.body.expect("arm body")));
-                RuleArm {
-                    alt_label: None,
-                    pattern,
-                    body,
-                    span,
+                Rule_arm_patContextAll::UnlabeledRuleArmPatContext(c) => {
+                    let pspan = self.span_of(c);
+                    let pattern = self.build_ebnf_seq(c.pattern.expect("arm pattern"));
+                    (None, pattern, pspan)
                 }
-            }
-            Rule_armContextAll::Error(c) => {
-                unreachable!("error rule_arm context: {}", c.get_text())
-            }
+                Rule_arm_patContextAll::Error(c) => {
+                    unreachable!("error rule_arm_pat context: {}", c.get_text())
+                }
+            })
+            .collect();
+        let mut iter = pats.into_iter();
+        let (alt_label, pattern, _) = iter.next().unwrap_or_else(|| (None, Vec::new(), span));
+        let extra_patterns: Vec<RuleArmAlt> = iter
+            .map(|(al, pat, pspan)| RuleArmAlt {
+                alt_label: al,
+                pattern: pat,
+                span: pspan,
+            })
+            .collect();
+        let body = Box::new(self.build_expr(ctx.body.expect("arm body")));
+        RuleArm {
+            alt_label,
+            pattern,
+            extra_patterns,
+            body,
+            span,
         }
     }
 
@@ -546,8 +600,8 @@ impl<'s> AstBuilder<'s> {
                 let body = Box::new(self.build_expr(c.body.expect("closure body")));
                 Expr::Closure(Box::new(expr::Closure { params, body, span }))
             }
-            ExprContextAll::OrExprWrapContext(c) => {
-                self.build_or_expr(c.or_expr().expect("or_expr"))
+            ExprContextAll::CoalesceExprWrapContext(c) => {
+                self.build_coalesce_expr(c.coalesce_expr().expect("coalesce_expr"))
             }
             ExprContextAll::Error(c) => unreachable!("error expr context: {}", c.get_text()),
         }
@@ -571,6 +625,24 @@ impl<'s> AstBuilder<'s> {
         acc
     }
 
+    fn build_coalesce_expr(&mut self, ctx: &Coalesce_exprContext<'_, '_>) -> Expr {
+        let left = self.build_or_expr(ctx.or_expr().expect("coalesce left"));
+        if let Some(rhs_ctx) = ctx.coalesce_expr() {
+            let right = self.build_coalesce_expr(rhs_ctx);
+            let span = Span {
+                start: expr_span(&left).start,
+                end: expr_span(&right).end,
+            };
+            Expr::Binary(Box::new(expr::Binary {
+                op: BinOp::Coalesce,
+                left: Box::new(left),
+                right: Box::new(right),
+                span,
+            }))
+        } else {
+            left
+        }
+    }
     fn build_or_expr(&mut self, ctx: &Or_exprContext<'_, '_>) -> Expr {
         let items: Vec<Expr> = ctx
             .and_expr_all()
@@ -643,24 +715,66 @@ impl<'s> AstBuilder<'s> {
         self.apply_postfix_ops(base, &ctx.postfix_op_all())
     }
 
-    fn apply_postfix_ops(&mut self, mut acc: Expr, ops: &[&Postfix_opContext<'_, '_>]) -> Expr {
+    fn apply_postfix_ops(&mut self, mut acc: Expr, ops: &[&Postfix_opContextAll<'_, '_>]) -> Expr {
         for op in ops {
-            let op_span = self.span_of(*op);
-            let method = self.ident_of(op.method.expect("method name"));
-            let args = op
-                .arg_list()
-                .map(|al| self.build_arg_list(al))
-                .unwrap_or_default();
-            let span = Span {
-                start: expr_span(&acc).start,
-                end: op_span.end,
-            };
-            acc = Expr::MethodCall(Box::new(expr::MethodCall {
-                receiver: Box::new(acc),
-                method,
-                args,
-                span,
-            }));
+            match op {
+                Postfix_opContextAll::MethodCallOpContext(c) => {
+                    let op_span = self.span_of(c);
+                    let method = self.ident_of(c.method.expect("method name"));
+                    let args = c
+                        .arg_list()
+                        .map(|al| self.build_arg_list(al))
+                        .unwrap_or_default();
+                    let span = Span {
+                        start: expr_span(&acc).start,
+                        end: op_span.end,
+                    };
+                    acc = Expr::MethodCall(Box::new(expr::MethodCall {
+                        receiver: Box::new(acc),
+                        method,
+                        args,
+                        span,
+                    }));
+                }
+                Postfix_opContextAll::FieldAccessOpContext(c) => {
+                    let op_span = self.span_of(c);
+                    let field = self.ident_of(c.field.expect("field name"));
+                    let span = Span {
+                        start: expr_span(&acc).start,
+                        end: op_span.end,
+                    };
+                    acc = Expr::FieldAccess(Box::new(expr::FieldAccess {
+                        receiver: Box::new(acc),
+                        field,
+                        span,
+                    }));
+                }
+                Postfix_opContextAll::TupleIndexOpContext(c) => {
+                    let op_span = self.span_of(c);
+                    let tok = c.index.expect("tuple index");
+                    let raw = self.parse_int_token(tok);
+                    let index = i32::try_from(raw).unwrap_or_else(|_| {
+                        self.push_error(
+                            self.token_span(tok),
+                            format!("tuple index `{raw}` overflows 32-bit integer"),
+                            "index out of range",
+                        );
+                        0
+                    });
+                    let span = Span {
+                        start: expr_span(&acc).start,
+                        end: op_span.end,
+                    };
+                    acc = Expr::TupleIndex(Box::new(expr::TupleIndex {
+                        receiver: Box::new(acc),
+                        index,
+                        span,
+                    }));
+                }
+                Postfix_opContextAll::Error(c) => {
+                    unreachable!("error postfix_op context: {}", c.get_text())
+                }
+            }
         }
         acc
     }
@@ -771,17 +885,26 @@ impl<'s> AstBuilder<'s> {
                 self.build_block_body(c.block_body().expect("block body"))
             }
             Primary_exprContextAll::StructLitExprContext(c) => {
+                let (fields, base) = match c.field_init_list() {
+                    Some(Field_init_listContextAll::FieldInitOnlyBaseContext(b)) => (
+                        Vec::new(),
+                        Some(Box::new(self.build_expr(b.rest_base.expect("base expr")))),
+                    ),
+                    Some(Field_init_listContextAll::FieldInitEntriesContext(e)) => {
+                        let fields = e
+                            .field_init_all()
+                            .into_iter()
+                            .map(|f| self.build_field_init(f))
+                            .collect();
+                        let base = e.rest_base.map(|b| Box::new(self.build_expr(b)));
+                        (fields, base)
+                    }
+                    Some(Field_init_listContextAll::Error(_)) | None => (Vec::new(), None),
+                };
                 Expr::StructLit(Box::new(expr::StructLit {
                     ctor: self.ident_of(c.ctor.expect("struct ctor")),
-                    fields: c
-                        .field_init_list()
-                        .map(|fl| {
-                            fl.field_init_all()
-                                .into_iter()
-                                .map(|f| self.build_field_init(f))
-                                .collect()
-                        })
-                        .unwrap_or_default(),
+                    fields,
+                    base,
                     span: self.span_of(c),
                 }))
             }
@@ -804,6 +927,25 @@ impl<'s> AstBuilder<'s> {
     }
 
     fn build_cond_expr(&mut self, ctx: &Cond_exprContext<'_, '_>) -> Expr {
+        let left = self.build_cond_or_expr(ctx.cond_or_expr().expect("cond coalesce left"));
+        if let Some(rhs_ctx) = ctx.cond_expr() {
+            let right = self.build_cond_expr(rhs_ctx);
+            let span = Span {
+                start: expr_span(&left).start,
+                end: expr_span(&right).end,
+            };
+            Expr::Binary(Box::new(expr::Binary {
+                op: BinOp::Coalesce,
+                left: Box::new(left),
+                right: Box::new(right),
+                span,
+            }))
+        } else {
+            left
+        }
+    }
+
+    fn build_cond_or_expr(&mut self, ctx: &Cond_or_exprContext<'_, '_>) -> Expr {
         let items: Vec<Expr> = ctx
             .cond_and_expr_all()
             .into_iter()
@@ -1252,6 +1394,8 @@ fn expr_span(expr: &Expr) -> Span {
         Expr::TupleLit(b) => b.span,
         Expr::Call(b) => b.span,
         Expr::MethodCall(b) => b.span,
+        Expr::FieldAccess(b) => b.span,
+        Expr::TupleIndex(b) => b.span,
         Expr::LowerCall(b) => b.span,
         Expr::Unsupported(b) => b.span,
         Expr::Matches(b) => b.span,

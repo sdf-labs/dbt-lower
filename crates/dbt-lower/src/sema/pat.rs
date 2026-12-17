@@ -292,6 +292,7 @@ fn resolve_pat_ident(
     TypedPat::Bind {
         name: name.to_owned(),
         ty: scrutinee_ty.clone(),
+        span,
     }
 }
 
@@ -368,6 +369,7 @@ fn check_struct_pat(
                 TypedPat::Bind {
                     name: fname.to_owned(),
                     ty: fty,
+                    span: fp.span,
                 }
             }
         };
@@ -428,7 +430,7 @@ pub(crate) fn check_closure_pat(
                 return TypedClosurePat::Wildcard;
             }
             bindings.push((name.clone(), ty.clone(), id.span));
-            TypedClosurePat::Ident(name, ty.clone())
+            TypedClosurePat::Ident(name, ty.clone(), id.span)
         }
         ClosureParam::ParamTuple(tup) => match ty {
             Ty::Tuple(elem_tys) if elem_tys.len() == tup.elems.len() => {
