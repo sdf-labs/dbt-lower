@@ -1,0 +1,25 @@
+---
+source: crates/dbt-lower/tests/diagnostics.rs
+expression: rendered
+---
+dbt_lower::W202
+
+  ⚠ unreachable match arm: pattern is already covered by previous arms
+    ╭─[dead_arms.lower:11:17]
+ 10 │                 MINUS => Sub,
+ 11 │                 _ => Add,
+    ·                 ────┬───
+    ·                     ╰── dead arm
+ 12 │             },
+    ╰────
+
+dbt_lower::W201
+
+  ⚠ unreachable `token_map` arm in rule `comp_op`
+    ╭─[dead_arms.lower:20:9]
+ 19 │         _ => NotEq,
+ 20 │         GT => Gt,
+    ·         ────┬───
+    ·             ╰── dead arm
+ 21 │     };
+    ╰────

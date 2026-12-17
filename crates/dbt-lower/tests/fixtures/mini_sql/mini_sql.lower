@@ -1,0 +1,137 @@
+lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
+
+    extern fn unquote_ident(tok: token) -> identifier;
+    extern fn parse_i32(tok: token) -> Result<int>;
+    extern fn decode_str(tok: token) -> Result<string>;
+    extern fn collect_table_elems(
+        items: (column_def?, table_constraint?)*
+    ) -> (column_def*, table_constraint*);
+
+    extern rule drop_stmt(c) -> stmt;
+
+    default rule id_ -> identifier {
+        JINJA_VAR => unsupported!("id_: jinja template"),
+        tok @ _   => unquote_ident(tok),
+    }
+
+    entry rule root(first=stmt (SEMI+ rest+=stmt)* SEMI* EOF) -> file =
+        File { statements: [first] ++ rest };
+
+    unwrap rule stmt -> stmt;
+
+    rule query_stmt(q=set_expr) -> stmt = QueryStmt { body: q };
+
+    rule grant_stmt -> stmt {
+        GRANT ~(SEMI | EOF)+ => unsupported!("grant_stmt"),
+    }
+
+    rule set_expr(first=select_core (ops+=set_op terms+=select_core)*) -> query_body =
+        fold_left(first, zip(ops, terms), |acc, (op, rhs)| match op {
+            UNION q=(ALL | DISTINCT)? by_name=(BY NAME)? => SetOperation {
+                op: Union,
+                all: matches!(q, Some(ALL)),
+                by_name: by_name.is_some(),
+                left: acc,
+                right: rhs,
+            },
+            EXCEPT all=ALL? => SetOperation {
+                op: Except,
+                all: all.is_some(),
+                left: acc,
+                right: rhs,
+            },
+        });
+
+    rule select_core(
+        SELECT first=expr (COMMA rest+=expr)* (FROM tbl=id_)? (WHERE cond=expr)?
+    ) -> query_body = Select {
+        projection: [first] ++ rest,
+        from_table: tbl,
+        filter: cond,
+    };
+
+    rule create_table_stmt(
+        CREATE rep=(OR REPLACE)? tmp=TEMP? TABLE ine1=if_not_exists? name=id_ ine2=if_not_exists?
+        LPAREN first=table_elem (COMMA rest+=table_elem)* RPAREN
+        (TAG tname=id_)? (TAG tnum=INT_LIT)?
+    ) -> stmt = {
+        let (columns, constraints) = collect_table_elems([first] ++ rest);
+        let tag_num = match tnum {
+            Some(tok) => Some(parse_i32(tok)),
+            None => None,
+        };
+        CreateTable {
+            name,
+            replace: rep.is_some(),
+            temporary: tmp.is_some(),
+            if_not_exists: ine1.is_some() || ine2.is_some(),
+            columns,
+            constraints,
+            tag_name: tname,
+            tag_num,
+        }
+    };
+
+    rule table_elem -> (column_def?, table_constraint?) {
+        name=id_ ty=id_ nn=(NOT NULL)? => (
+            Some(ColumnDef { name, data_type: ty, not_null: nn.is_some() }),
+            None,
+        ),
+        CONSTRAINT name=id_ PRIMARY KEY LPAREN col=id_ RPAREN => (
+            None,
+            Some(TableConstraint { name, column: col }),
+        ),
+    }
+
+    rule expr(base=add_expr suffixes=pred_suffix*) -> expr =
+        fold_left(base, suffixes, |acc, s| lower pred_suffix(s, left = acc, span = @span));
+
+    rule pred_suffix(left: expr, span: span) -> expr {
+        op=comp_op rhs=add_expr => BinaryOp { span, left, op, right: rhs },
+        IS not=NOT? NULL => IsNull { span, e: left, negated: not.is_some() },
+        not=NOT? BETWEEN low=add_expr AND high=add_expr =>
+            Between { span, e: left, negated: not.is_some(), low, high },
+    }
+
+    rule comp_op -> bin_op = token_map {
+        EQ => Eq,
+        NE => NotEq,
+        LT => Lt,
+        GT => Gt,
+    };
+
+    rule add_expr -> expr {
+        e=primary_expr => e,
+        l=add_expr op=(PLUS | MINUS) r=add_expr => BinaryOp {
+            left: l,
+            op: match op {
+                PLUS => Add,
+                MINUS => Sub,
+            },
+            right: r,
+        },
+    }
+
+    rule primary_expr -> expr {
+        lit=literal => lit,
+        name=id_ => Ident { name },
+        LPAREN body=paren_body RPAREN => body,
+    }
+
+    rule paren_body -> expr {
+        q=select_core => Subquery { body: q },
+        first=expr (COMMA rest+=expr)* => match rest {
+            [] => match lower(first) {
+                Subquery { body } => WrappedSubquery { body },
+                other => other,
+            },
+            items => Tuple { items: [first] ++ items },
+        },
+    }
+
+    rule literal -> expr {
+        #IntLit(tok=INT_LIT) => IntLit { value: parse_i32(tok) },
+        #StrLit(tok=STR) => StrLit { value: decode_str(tok) },
+        #NullLit => NullLit,
+    }
+}

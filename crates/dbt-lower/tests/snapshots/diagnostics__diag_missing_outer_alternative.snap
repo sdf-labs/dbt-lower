@@ -1,0 +1,30 @@
+---
+source: crates/dbt-lower/tests/diagnostics.rs
+expression: render_diag(err)
+---
+  × failed to check `missing_alt.lower` (1 error)
+
+Error: dbt_lower::E201
+
+  × non-exhaustive rule `pred_suffix`: missing alternative #3 of grammar rule
+  │ `pred_suffix`
+    ╭─[missing_alt.lower:13:5]
+ 12 │     
+ 13 │ ╭─▶     rule pred_suffix(left: expr, span: span) -> expr {
+ 14 │ │           op=comp_op rhs=add_expr => BinaryOp { span, left, op, right: rhs },
+ 15 │ │           IS not=NOT? NULL => IsNull { span, e: left, negated: not.is_some() },
+ 16 │ ├─▶     }
+    · ╰──── missing alternative #3
+ 17 │     
+    ╰────
+  help: add an arm covering this alternative (or mark it `unsupported!(...)`)
+
+Advice: 
+  ☞ uncovered alternative #3 in `pred_suffix`
+    ╭─[MiniSqlParser.g4:69:7]
+ 68 │     | IS NOT? NULL
+ 69 │     | NOT? BETWEEN add_expr AND add_expr
+    ·       ─────────────────┬────────────────
+    ·                        ╰── missing in lowering
+ 70 │     ;
+    ╰────

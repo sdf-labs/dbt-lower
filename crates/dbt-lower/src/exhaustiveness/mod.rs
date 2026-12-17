@@ -1,0 +1,610 @@
+//! Level-1 rule/alternative totality, Level-2 slot accounting, and Maranget pattern exhaustiveness.
+
+pub mod maranget;
+
+use std::collections::{BTreeSet, HashSet, VecDeque};
+
+use crate::diag::DiagCollector;
+use crate::projection::{AltBindingKind, ProjectedCst, format_sym};
+use crate::schemas::SchemaEnv;
+use crate::sema::ebnf::single_token_alt_ids;
+use crate::sema::types::{
+    RuleId, Ty, TypedExpr, TypedExprKind, TypedRule, TypedRuleArm, TypedRuleKind, TypedSpec,
+    TypedTokenMapArm, TypedTokenPat,
+};
+
+use self::maranget::check_match_matrix;
+
+/// Runs all static exhaustiveness, reachability, and dead-arm checks over `typed`.
+pub fn check(
+    typed: &TypedSpec,
+    schemas: &SchemaEnv,
+    projected: &ProjectedCst,
+    diags: &mut DiagCollector,
+) {
+    let reachable = compute_reachable_rules(typed);
+
+    for &rule_id in &reachable {
+        let rule = &typed.rules[rule_id.0];
+        check_rule(rule, schemas, projected, diags);
+    }
+}
+
+fn compute_reachable_rules(typed: &TypedSpec) -> Vec<RuleId> {
+    let mut visited = HashSet::new();
+    let mut order = Vec::new();
+    let mut queue = VecDeque::new();
+
+    if typed.entry_rules.is_empty() {
+        for r in &typed.rules {
+            if visited.insert(r.id) {
+                queue.push_back(r.id);
+            }
+        }
+    } else {
+        for &id in &typed.entry_rules {
+            if visited.insert(id) {
+                queue.push_back(id);
+            }
+        }
+    }
+
+    while let Some(id) = queue.pop_front() {
+        order.push(id);
+        let rule = &typed.rules[id.0];
+        let mut callees: Vec<RuleId> = rule.callees.iter().copied().collect();
+        callees.sort_unstable();
+        for callee in callees {
+            if visited.insert(callee) {
+                queue.push_back(callee);
+            }
+        }
+    }
+    order
+}
+
+fn check_rule(
+    rule: &TypedRule,
+    schemas: &SchemaEnv,
+    projected: &ProjectedCst,
+    diags: &mut DiagCollector,
+) {
+    if matches!(rule.kind, TypedRuleKind::Extern { .. }) {
+        return;
+    }
+
+    check_projection_determinism(rule, schemas, projected, diags);
+
+    match &rule.kind {
+        TypedRuleKind::Extern { .. } | TypedRuleKind::Unwrap { .. } => {}
+        TypedRuleKind::Arms { arms } => {
+            if !rule.had_arm_alignment_error {
+                check_cst_arms(
+                    rule.grammar_rule_index,
+                    arms,
+                    rule.span,
+                    &format!("rule `{}`", rule.name),
+                    schemas,
+                    projected,
+                    diags,
+                );
+            }
+            for arm in arms {
+                check_expr_exhaustiveness(&arm.body, schemas, projected, diags);
+            }
+        }
+        TypedRuleKind::TokenMap { arms } => {
+            check_token_map(rule, arms, schemas, diags);
+            for arm in arms {
+                check_expr_exhaustiveness(&arm.body, schemas, projected, diags);
+            }
+        }
+    }
+}
+
+fn check_projection_determinism(
+    rule: &TypedRule,
+    schemas: &SchemaEnv,
+    projected: &ProjectedCst,
+    diags: &mut DiagCollector,
+) {
+    let auto = projected.rule(rule.grammar_rule_index);
+    if !auto.has_alt_labels && !auto.outer_ambiguities.is_empty() {
+        for ambig in &auto.outer_ambiguities {
+            let syms: Vec<String> = ambig
+                .witness_syms
+                .iter()
+                .map(|&s| format_sym(s, &schemas.grammar))
+                .collect();
+            let alts_str: Vec<String> = ambig.alts.iter().map(|a| format!("#{}", a + 1)).collect();
+            diags.error(
+                "dbt_lower::E205",
+                rule.span,
+                format!(
+                    "alternatives {} of grammar rule `{}` produce identical child sequence `{}`",
+                    alts_str.join(", "),
+                    auto.rule_name,
+                    syms.join(" ")
+                ),
+                "ambiguous outer alternatives in `children_slice()`",
+            );
+        }
+    }
+
+    if let TypedRuleKind::Arms { arms } = &rule.kind {
+        for arm in arms {
+            if arm.slots.is_empty() {
+                continue;
+            }
+            for &alt_idx in &arm.matched_alts {
+                match &auto.alts[alt_idx].binding_kind {
+                    AltBindingKind::InternallyAmbiguous { witness_syms, .. } => {
+                        let syms: Vec<String> = witness_syms
+                            .iter()
+                            .map(|&s| format_sym(s, &schemas.grammar))
+                            .collect();
+                        diags.error(
+                            "dbt_lower::E205",
+                            arm.span,
+                            format!(
+                                "alternative #{} of `{}` has an internally ambiguous binding on `{}`",
+                                alt_idx + 1,
+                                auto.rule_name,
+                                syms.join(" ")
+                            ),
+                            "internally ambiguous EBNF binding",
+                        );
+                    }
+                    AltBindingKind::UnambiguousNeedsLookahead {
+                        fits_u64: false, ..
+                    } => {
+                        diags.error(
+                            "dbt_lower::E205",
+                            arm.span,
+                            format!(
+                                "alternative #{} of `{}` requires lookahead binding with >64 EBNF leaves",
+                                alt_idx + 1,
+                                auto.rule_name
+                            ),
+                            "exceeds 64-leaf lookahead limit",
+                        );
+                    }
+                    AltBindingKind::OneUnambiguous
+                    | AltBindingKind::UnambiguousNeedsLookahead { fits_u64: true, .. } => {}
+                }
+            }
+        }
+    }
+}
+
+fn check_cst_arms(
+    grammar_rule_index: usize,
+    arms: &[TypedRuleArm],
+    owner_span: crate::ast::Span,
+    owner_label: &str,
+    schemas: &SchemaEnv,
+    projected: &ProjectedCst,
+    diags: &mut DiagCollector,
+) {
+    let g4_rule = schemas.grammar.rule(grammar_rule_index);
+    let total_alts = g4_rule.alternatives.len();
+    let mut covered = BTreeSet::new();
+
+    for arm in arms {
+        let mut newly_covered = false;
+        for &alt_idx in &arm.matched_alts {
+            if covered.insert(alt_idx) {
+                newly_covered = true;
+            }
+        }
+        if !newly_covered && !arm.is_catch_all {
+            diags.warn(
+                "dbt_lower::W201",
+                arm.span,
+                format!("unreachable arm in {owner_label}: alternative already covered by an earlier arm"),
+                "dead arm",
+            );
+        } else if !newly_covered && arm.is_catch_all {
+            diags.warn(
+                "dbt_lower::W201",
+                arm.span,
+                format!("unreachable catch-all arm in {owner_label}: all alternatives are already covered"),
+                "dead arm",
+            );
+        }
+
+        if !matches!(arm.body.kind, TypedExprKind::Unsupported { .. }) {
+            check_unused_cst_slots(arm, &schemas.grammar, diags);
+        }
+    }
+
+    for alt_idx in 0..total_alts {
+        if !covered.contains(&alt_idx) {
+            let alt = &g4_rule.alternatives[alt_idx];
+            let alt_desc = alt.label.as_ref().map_or_else(
+                || format!("alternative #{}", alt_idx + 1),
+                |l| format!("`#{l}` (alternative #{})", alt_idx + 1),
+            );
+            let diag = diags.error(
+                "dbt_lower::E201",
+                owner_span,
+                format!(
+                    "non-exhaustive {owner_label}: missing {alt_desc} of grammar rule `{}`",
+                    g4_rule.name
+                ),
+                format!("missing {alt_desc}"),
+            );
+            diag.with_help("add an arm covering this alternative (or mark it `unsupported!(...)`)");
+            if let Some(rel) = schemas.grammar.related_span(
+                alt.span,
+                format!("uncovered {alt_desc} in `{}`", g4_rule.name),
+                "missing in lowering",
+            ) {
+                diag.with_related(rel);
+            }
+        }
+    }
+    let _ = projected;
+}
+
+fn check_unused_cst_slots(
+    arm: &TypedRuleArm,
+    grammar: &crate::schemas::GrammarSchema,
+    diags: &mut DiagCollector,
+) {
+    let mut used = HashSet::new();
+    collect_used_vars(&arm.body, &mut used);
+
+    for slot in &arm.slots {
+        if slot.name.starts_with('_') {
+            continue;
+        }
+        if contains_cst_rule(&slot.ty) && !used.contains(&slot.name) {
+            let diag = diags.error(
+                "dbt_lower::E202",
+                slot.span,
+                format!(
+                    "bound CST subrule `{}: {}` is never lowered or used",
+                    slot.name,
+                    slot.ty.display(grammar)
+                ),
+                "unused CST binding",
+            );
+            diag.with_help(
+                "lower this binding, pass it to an `extern fn`, or explicitly discard it with `_`",
+            );
+        }
+    }
+}
+
+fn contains_cst_rule(ty: &Ty) -> bool {
+    match ty {
+        Ty::CstRule(_) => true,
+        Ty::Option(inner) | Ty::List(inner) => contains_cst_rule(inner),
+        Ty::Tuple(elems) => elems.iter().any(contains_cst_rule),
+        _ => false,
+    }
+}
+
+fn check_token_map(
+    rule: &TypedRule,
+    arms: &[TypedTokenMapArm],
+    schemas: &SchemaEnv,
+    diags: &mut DiagCollector,
+) {
+    let g4_rule = schemas.grammar.rule(rule.grammar_rule_index);
+    let mut expected_tokens: Option<BTreeSet<i32>> = Some(BTreeSet::new());
+    for alt in &g4_rule.alternatives {
+        if let Some(set) = &mut expected_tokens {
+            if let Some(ids) = single_token_alt_ids(alt) {
+                set.extend(ids);
+            } else {
+                expected_tokens = None;
+            }
+        }
+    }
+
+    let mut covered_tokens = BTreeSet::new();
+    let mut has_wildcard = false;
+
+    for arm in arms {
+        let mut arm_useful = false;
+        for pat in &arm.patterns {
+            match pat {
+                TypedTokenPat::Token(id) => {
+                    if !has_wildcard && covered_tokens.insert(*id) {
+                        arm_useful = true;
+                    }
+                }
+                TypedTokenPat::Any | TypedTokenPat::BindAny(_) => {
+                    let all_covered = expected_tokens
+                        .as_ref()
+                        .is_some_and(|exp| exp.is_subset(&covered_tokens));
+                    if !has_wildcard && !all_covered {
+                        arm_useful = true;
+                    }
+                    has_wildcard = true;
+                }
+            }
+        }
+        if !arm_useful {
+            diags.warn(
+                "dbt_lower::W201",
+                arm.span,
+                format!("unreachable `token_map` arm in rule `{}`", rule.name),
+                "dead arm",
+            );
+        }
+    }
+
+    if !has_wildcard {
+        match expected_tokens {
+            Some(exp) => {
+                let missing: Vec<String> = exp
+                    .difference(&covered_tokens)
+                    .map(|&id| schemas.grammar.token_label(id))
+                    .collect();
+                if !missing.is_empty() {
+                    let diag = diags.error(
+                        "dbt_lower::E203",
+                        rule.span,
+                        format!(
+                            "non-exhaustive `token_map` for rule `{}`: missing token(s) `{}`",
+                            rule.name,
+                            missing.join("`, `")
+                        ),
+                        format!("missing {}", missing.join(", ")),
+                    );
+                    if let Some(rel) = schemas.grammar.related_span(
+                        g4_rule.span,
+                        format!("grammar rule `{}` defined here", g4_rule.name),
+                        "expected tokens",
+                    ) {
+                        diag.with_related(rel);
+                    }
+                }
+            }
+            None => {
+                diags.error(
+                    "dbt_lower::E203",
+                    rule.span,
+                    format!(
+                        "non-exhaustive `token_map` for open-token rule `{}`: add a `_` or `tok @ _` wildcard arm",
+                        rule.name
+                    ),
+                    "missing wildcard arm",
+                );
+            }
+        }
+    }
+}
+
+fn check_expr_exhaustiveness(
+    expr: &TypedExpr,
+    schemas: &SchemaEnv,
+    projected: &ProjectedCst,
+    diags: &mut DiagCollector,
+) {
+    match &expr.kind {
+        TypedExprKind::StructLit { fields, .. } => {
+            for (_, v) in fields {
+                check_expr_exhaustiveness(v, schemas, projected, diags);
+            }
+        }
+        TypedExprKind::ListLit(elems) | TypedExprKind::TupleLit(elems) => {
+            for e in elems {
+                check_expr_exhaustiveness(e, schemas, projected, diags);
+            }
+        }
+        TypedExprKind::SomeWrap(inner)
+        | TypedExprKind::SpanOf { target: inner, .. }
+        | TypedExprKind::Unary { operand: inner, .. }
+        | TypedExprKind::Matches {
+            scrutinee: inner, ..
+        } => {
+            check_expr_exhaustiveness(inner, schemas, projected, diags);
+        }
+        TypedExprKind::Zip(a, b)
+        | TypedExprKind::Binary {
+            left: a, right: b, ..
+        } => {
+            check_expr_exhaustiveness(a, schemas, projected, diags);
+            check_expr_exhaustiveness(b, schemas, projected, diags);
+        }
+        TypedExprKind::FoldLeft {
+            init, iter, body, ..
+        } => {
+            check_expr_exhaustiveness(init, schemas, projected, diags);
+            check_expr_exhaustiveness(iter, schemas, projected, diags);
+            check_expr_exhaustiveness(body, schemas, projected, diags);
+        }
+        TypedExprKind::MapList { iter, body, .. } => {
+            check_expr_exhaustiveness(iter, schemas, projected, diags);
+            check_expr_exhaustiveness(body, schemas, projected, diags);
+        }
+        TypedExprKind::ExternCall { args, .. } | TypedExprKind::Unsupported { args } => {
+            for a in args {
+                check_expr_exhaustiveness(a, schemas, projected, diags);
+            }
+        }
+        TypedExprKind::MethodCall { receiver, args, .. } => {
+            check_expr_exhaustiveness(receiver, schemas, projected, diags);
+            for a in args {
+                check_expr_exhaustiveness(a, schemas, projected, diags);
+            }
+        }
+        TypedExprKind::LowerCall { target, args, .. } => {
+            check_expr_exhaustiveness(target, schemas, projected, diags);
+            for a in args {
+                check_expr_exhaustiveness(a, schemas, projected, diags);
+            }
+        }
+        TypedExprKind::Match { scrutinee, arms } => {
+            check_expr_exhaustiveness(scrutinee, schemas, projected, diags);
+            let arm_pats: Vec<Vec<_>> = arms.iter().map(|a| a.patterns.clone()).collect();
+            let (dead_arms, witness) =
+                check_match_matrix(&scrutinee.coerced_ty, &arm_pats, schemas);
+
+            for dead_idx in dead_arms {
+                diags.warn(
+                    "dbt_lower::W202",
+                    arms[dead_idx].span,
+                    "unreachable match arm: pattern is already covered by previous arms",
+                    "dead arm",
+                );
+            }
+            if let Some(w) = witness {
+                let formatted = w.format(schemas);
+                diags.error(
+                    "dbt_lower::E204",
+                    expr.span,
+                    format!("non-exhaustive `match`: pattern `{formatted}` not covered"),
+                    format!("missing `{formatted}`"),
+                );
+            }
+            for arm in arms {
+                check_expr_exhaustiveness(&arm.body, schemas, projected, diags);
+            }
+        }
+        TypedExprKind::CstMatch {
+            scrutinee,
+            grammar_rule_index,
+            arms,
+        } => {
+            check_expr_exhaustiveness(scrutinee, schemas, projected, diags);
+            let gname = &schemas.grammar.rule(*grammar_rule_index).name;
+            check_cst_arms(
+                *grammar_rule_index,
+                arms,
+                expr.span,
+                &format!("inline `match` on `@{gname}`"),
+                schemas,
+                projected,
+                diags,
+            );
+            for arm in arms {
+                check_expr_exhaustiveness(&arm.body, schemas, projected, diags);
+            }
+        }
+        TypedExprKind::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            check_expr_exhaustiveness(cond, schemas, projected, diags);
+            check_expr_exhaustiveness(then_branch, schemas, projected, diags);
+            check_expr_exhaustiveness(else_branch, schemas, projected, diags);
+        }
+        TypedExprKind::Block { stmts, tail } => {
+            for (_, v) in stmts {
+                check_expr_exhaustiveness(v, schemas, projected, diags);
+            }
+            check_expr_exhaustiveness(tail, schemas, projected, diags);
+        }
+        TypedExprKind::Var(_)
+        | TypedExprKind::NoneLit
+        | TypedExprKind::UnitCtor { .. }
+        | TypedExprKind::TokenLit(_)
+        | TypedExprKind::StrLit(_)
+        | TypedExprKind::IntLit(_)
+        | TypedExprKind::BoolLit(_)
+        | TypedExprKind::CurrentSpan
+        | TypedExprKind::Error => {}
+    }
+}
+
+fn collect_used_vars(expr: &TypedExpr, out: &mut HashSet<String>) {
+    match &expr.kind {
+        TypedExprKind::Var(name) => {
+            out.insert(name.clone());
+        }
+        TypedExprKind::StructLit { fields, .. } => {
+            for (_, v) in fields {
+                collect_used_vars(v, out);
+            }
+        }
+        TypedExprKind::ListLit(es) | TypedExprKind::TupleLit(es) => {
+            for e in es {
+                collect_used_vars(e, out);
+            }
+        }
+        TypedExprKind::SomeWrap(e)
+        | TypedExprKind::SpanOf { target: e, .. }
+        | TypedExprKind::Unary { operand: e, .. }
+        | TypedExprKind::Matches { scrutinee: e, .. } => {
+            collect_used_vars(e, out);
+        }
+        TypedExprKind::Zip(a, b)
+        | TypedExprKind::Binary {
+            left: a, right: b, ..
+        } => {
+            collect_used_vars(a, out);
+            collect_used_vars(b, out);
+        }
+        TypedExprKind::FoldLeft {
+            init, iter, body, ..
+        } => {
+            collect_used_vars(init, out);
+            collect_used_vars(iter, out);
+            collect_used_vars(body, out);
+        }
+        TypedExprKind::MapList { iter, body, .. } => {
+            collect_used_vars(iter, out);
+            collect_used_vars(body, out);
+        }
+        TypedExprKind::ExternCall { args, .. } | TypedExprKind::Unsupported { args } => {
+            for a in args {
+                collect_used_vars(a, out);
+            }
+        }
+        TypedExprKind::MethodCall { receiver, args, .. } => {
+            collect_used_vars(receiver, out);
+            for a in args {
+                collect_used_vars(a, out);
+            }
+        }
+        TypedExprKind::LowerCall { target, args, .. } => {
+            collect_used_vars(target, out);
+            for a in args {
+                collect_used_vars(a, out);
+            }
+        }
+        TypedExprKind::Match { scrutinee, arms } => {
+            collect_used_vars(scrutinee, out);
+            for arm in arms {
+                collect_used_vars(&arm.body, out);
+            }
+        }
+        TypedExprKind::CstMatch {
+            scrutinee, arms, ..
+        } => {
+            collect_used_vars(scrutinee, out);
+            for arm in arms {
+                collect_used_vars(&arm.body, out);
+            }
+        }
+        TypedExprKind::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            collect_used_vars(cond, out);
+            collect_used_vars(then_branch, out);
+            collect_used_vars(else_branch, out);
+        }
+        TypedExprKind::Block { stmts, tail } => {
+            for (_, v) in stmts {
+                collect_used_vars(v, out);
+            }
+            collect_used_vars(tail, out);
+        }
+        TypedExprKind::NoneLit
+        | TypedExprKind::UnitCtor { .. }
+        | TypedExprKind::TokenLit(_)
+        | TypedExprKind::StrLit(_)
+        | TypedExprKind::IntLit(_)
+        | TypedExprKind::BoolLit(_)
+        | TypedExprKind::CurrentSpan
+        | TypedExprKind::Error => {}
+    }
+}

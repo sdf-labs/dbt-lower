@@ -1,0 +1,17 @@
+---
+source: crates/dbt-lower/tests/diagnostics.rs
+expression: render_diag(err)
+---
+  × failed to check `pat_ident_typo.lower` (1 error)
+
+Error: dbt_lower::E115
+
+  × unresolved pattern identifier `MINUSS` for scrutinee type `(PLUS | MINUS)`
+    ╭─[pat_ident_typo.lower:10:17]
+  9 │                 PLUS => Add,
+ 10 │                 MINUSS => Sub,
+    ·                 ───┬──
+    ·                    ╰── unknown variant or token constant
+ 11 │             },
+    ╰────
+  help: did you mean token `MINUS`? valid tokens: PLUS, MINUS

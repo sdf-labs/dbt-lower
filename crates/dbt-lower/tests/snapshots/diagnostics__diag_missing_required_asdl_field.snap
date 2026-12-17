@@ -1,0 +1,20 @@
+---
+source: crates/dbt-lower/tests/diagnostics.rs
+expression: render_diag(err)
+---
+  × failed to check `missing_asdl_field.lower` (1 error)
+
+Error: dbt_lower::E128
+
+  × missing required field(s) `op: bin_op` in constructor `BinaryOp`
+    ╭─[missing_asdl_field.lower:6:49]
+  5 │             e=primary_expr => e,
+  6 │ ╭─▶         l=add_expr (PLUS | MINUS) r=add_expr => BinaryOp {
+  7 │ │               left: l,
+  8 │ │               right: r,
+  9 │ ├─▶         },
+    · ╰──── missing `op: bin_op`
+ 10 │         }
+    ╰────
+  help: only `bool`, `T?`, `T*`, and `span` fields have automatic ASDL elision
+        defaults

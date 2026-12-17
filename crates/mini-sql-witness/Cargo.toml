@@ -1,0 +1,20 @@
+[package]
+name = "mini-sql-witness"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+bumpalo.workspace = true
+dbt-antlr-runtime.workspace = true
+dbt-asdl.workspace = true
+
+[build-dependencies]
+dbt-antlr-codegen = { workspace = true, features = ["generator"] }
+dbt-asdl.workspace = true
+dbt-lower = { path = "../dbt-lower" }
+
+[lints]
+workspace = true

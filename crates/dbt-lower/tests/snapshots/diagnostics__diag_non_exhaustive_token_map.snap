@@ -1,0 +1,33 @@
+---
+source: crates/dbt-lower/tests/diagnostics.rs
+expression: render_diag(err)
+---
+  × failed to check `incomplete_token_map.lower` (1 error)
+
+Error: dbt_lower::E203
+
+  × non-exhaustive `token_map` for rule `comp_op`: missing token(s) `GT`
+   ╭─[incomplete_token_map.lower:2:5]
+ 1 │     lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
+ 2 │ ╭─▶     entry rule comp_op -> bin_op = token_map {
+ 3 │ │           EQ => Eq,
+ 4 │ │           NE => NotEq,
+ 5 │ │           LT => Lt,
+ 6 │ ├─▶     };
+   · ╰──── missing GT
+ 7 │     }
+   ╰────
+
+Advice: 
+  ☞ grammar rule `comp_op` defined here
+    ╭─[MiniSqlParser.g4:72:1]
+ 71 │     
+ 72 │ ╭─▶ comp_op
+ 73 │ │       : EQ
+ 74 │ │       | NE
+ 75 │ │       | LT
+ 76 │ │       | GT
+ 77 │ ├─▶     ;
+    · ╰──── expected tokens
+ 78 │     
+    ╰────

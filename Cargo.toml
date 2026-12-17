@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/dbt-lower"]
+members = ["crates/dbt-lower", "crates/mini-sql-witness"]
 
 [workspace.package]
 edition = "2024"
@@ -13,6 +13,8 @@ dbt-antlr-codegen = { version = "0.19.0", default-features = false }
 dbt-antlr-runtime = "0.19.0"
 dbt-asdl = "2.1.1"
 insta = "1"
+minijinja = "2"
+serde = { version = "1", features = ["derive"] }
 miette = { version = "7", features = ["fancy"] }
 thiserror = "2"
 

@@ -1,0 +1,33 @@
+---
+source: crates/dbt-lower/tests/diagnostics.rs
+expression: render_diag(err)
+---
+  × failed to check `unconsumed_opt.lower` (1 error)
+
+Error: dbt_lower::E202
+
+  × pattern for rule `select_core` leaves grammar element `(WHERE expr)?`
+  │ unconsumed
+    ╭─[unconsumed_opt.lower:9:27]
+  8 │     
+  9 │ ╭─▶     entry rule select_core(
+ 10 │ │           SELECT first=expr (COMMA rest+=expr)* (FROM tbl=id_)?
+ 11 │ │       ) -> query_body = Select {
+ 12 │ │           projection: [first] ++ rest,
+ 13 │ │           from_table: tbl,
+ 14 │ ├─▶     };
+    · ╰──── missing `(WHERE expr)?`
+ 15 │     }
+    ╰────
+  help: account for every element in the `.g4` alternative, or discard
+        trailing elements with `..`
+
+Advice: 
+  ☞ unconsumed element `(WHERE expr)?` in `.g4`
+    ╭─[MiniSqlParser.g4:32:45]
+ 31 │ select_core
+ 32 │     : SELECT expr (COMMA expr)* (FROM id_)? (WHERE expr)?
+    ·                                             ──────┬─────
+    ·                                                   ╰── unconsumed here
+ 33 │     ;
+    ╰────

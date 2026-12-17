@@ -1,0 +1,1742 @@
+//! Bidirectional expression type checker and implicit coercion insertion.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use dbt_asdl::codegen::rust::InfoKind;
+use dbt_asdl::schema::Field;
+
+use crate::ast::owned::{EbnfAtom, EbnfElem, Expr, MatchArm, MatchPat};
+use crate::ast::{BinOp, Quantifier as AstQuant, Span};
+use crate::diag::DiagCollector;
+use crate::projection::ProjectedCst;
+use crate::schemas::{CtorTarget, SchemaEnv};
+
+use super::ebnf::align_rule_arm;
+use super::pat::{
+    asdl_field_ty, check_closure_pat, check_match_pat, looks_like_constant_or_variant,
+};
+use super::types::{
+    BuiltinMethod, BuiltinTy, Coercion, DefaultFieldValue, ExternFnId, InlineCstMatchSite, RuleId,
+    SpanOfKind, Ty, TypedExpr, TypedExprKind, TypedExternFn, TypedMatchArm, TypedRuleArm,
+};
+
+/// Read-only declaration index used during expression checking.
+#[derive(Debug)]
+pub(crate) struct DeclIndex<'a> {
+    pub(crate) extern_fns: &'a [TypedExternFn],
+    pub(crate) extern_by_name: &'a HashMap<String, ExternFnId>,
+    pub(crate) rule_sigs: &'a [RuleSig],
+    pub(crate) rules_by_name: &'a HashMap<String, Vec<RuleId>>,
+    pub(crate) rules_by_grammar: &'a HashMap<usize, Vec<RuleId>>,
+}
+
+/// Summary signature of one declared lowering rule.
+#[derive(Clone, Debug)]
+pub(crate) struct RuleSig {
+    pub(crate) name: String,
+    pub(crate) grammar_rule_index: usize,
+    pub(crate) is_default: bool,
+    pub(crate) params: Vec<(String, Ty)>,
+    pub(crate) ret_ty: Ty,
+}
+
+/// Mutable checking state for one rule body.
+pub(crate) struct ExprChecker<'a> {
+    pub(crate) schemas: &'a SchemaEnv,
+    pub(crate) projected: &'a ProjectedCst,
+    pub(crate) decls: &'a DeclIndex<'a>,
+    pub(crate) diags: &'a mut DiagCollector,
+    pub(crate) scopes: Vec<HashMap<String, Ty>>,
+    pub(crate) callees: HashSet<RuleId>,
+    pub(crate) extern_cst_leaves: HashSet<usize>,
+    pub(crate) inline_cst_matches: Vec<InlineCstMatchSite>,
+    pub(crate) direct_fallible: bool,
+}
+
+impl<'a> ExprChecker<'a> {
+    pub(crate) fn new(
+        schemas: &'a SchemaEnv,
+        projected: &'a ProjectedCst,
+        decls: &'a DeclIndex<'a>,
+        diags: &'a mut DiagCollector,
+    ) -> Self {
+        Self {
+            schemas,
+            projected,
+            decls,
+            diags,
+            scopes: vec![HashMap::new()],
+            callees: HashSet::new(),
+            extern_cst_leaves: HashSet::new(),
+            inline_cst_matches: Vec::new(),
+            direct_fallible: false,
+        }
+    }
+
+    pub(crate) fn push_scope(&mut self) {
+        self.scopes.push(HashMap::new());
+    }
+
+    pub(crate) fn pop_scope(&mut self) {
+        self.scopes.pop();
+    }
+
+    pub(crate) fn bind(&mut self, name: impl Into<String>, ty: Ty) {
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.insert(name.into(), ty);
+        }
+    }
+
+    fn lookup_var(&self, name: &str) -> Option<&Ty> {
+        for scope in self.scopes.iter().rev() {
+            if let Some(ty) = scope.get(name) {
+                return Some(ty);
+            }
+        }
+        None
+    }
+
+    /// Type-checks `expr`, coercing it to `expected` when provided.
+    pub(crate) fn check_expr(&mut self, expr: &Expr, expected: Option<&Ty>) -> TypedExpr {
+        let raw = self.infer_or_check_raw(expr, expected);
+        match expected {
+            Some(exp) => self.coerce(raw, exp),
+            None => raw,
+        }
+    }
+
+    fn infer_or_check_raw(&mut self, expr: &Expr, expected: Option<&Ty>) -> TypedExpr {
+        match expr {
+            Expr::Var(v) => self.check_var(v.name.as_str(), v.span, expected),
+            Expr::StrLit(s) => plain(
+                Ty::Builtin(BuiltinTy::String),
+                TypedExprKind::StrLit(s.value.as_ref().to_owned()),
+                s.span,
+            ),
+            Expr::IntLit(n) => {
+                let ty = match expected {
+                    Some(Ty::Builtin(b)) if b.is_integer() => Ty::Builtin(*b),
+                    _ => Ty::Builtin(BuiltinTy::Int),
+                };
+                plain(ty, TypedExprKind::IntLit(n.value), n.span)
+            }
+            Expr::BoolLit(b) => plain(
+                Ty::Builtin(BuiltinTy::Bool),
+                TypedExprKind::BoolLit(b.value),
+                b.span,
+            ),
+            Expr::CurrentSpan(s) => {
+                if !self.schemas.asdl.has_span_type {
+                    self.diags.error(
+                        "dbt_lower::E120",
+                        s.span,
+                        "`@span` used, but the ASDL schema defines no `span` type",
+                        "ASDL schema has no `span` type",
+                    );
+                    return error_expr(s.span);
+                }
+                plain(
+                    Ty::Asdl("span".to_owned()),
+                    TypedExprKind::CurrentSpan,
+                    s.span,
+                )
+            }
+            Expr::StructLit(st) => self.check_struct_lit(st, expected),
+            Expr::ListLit(list) => self.check_list_lit(list, expected),
+            Expr::TupleLit(tup) => self.check_tuple_lit(tup, expected),
+            Expr::Call(call) => self.check_call(call, expected),
+            Expr::MethodCall(mc) => self.check_method_call(mc, expected),
+            Expr::LowerCall(lc) => self.check_lower_call(lc, expected),
+            Expr::Unsupported(u) => {
+                self.direct_fallible = true;
+                let args = u.args.iter().map(|a| self.check_expr(a, None)).collect();
+                plain(Ty::Never, TypedExprKind::Unsupported { args }, u.span)
+            }
+            Expr::Matches(m) => {
+                let scrutinee = self.check_expr(&m.scrutinee, None);
+                let mut bindings = Vec::new();
+                let pattern = check_match_pat(
+                    &m.pattern,
+                    &scrutinee.coerced_ty,
+                    self.schemas,
+                    &mut bindings,
+                    self.diags,
+                );
+                plain(
+                    Ty::Builtin(BuiltinTy::Bool),
+                    TypedExprKind::Matches {
+                        scrutinee: Box::new(scrutinee),
+                        pattern,
+                    },
+                    m.span,
+                )
+            }
+            Expr::Binary(bin) => self.check_binary(bin, expected),
+            Expr::Unary(un) => {
+                let operand = self.check_expr(&un.operand, Some(&Ty::Builtin(BuiltinTy::Bool)));
+                plain(
+                    Ty::Builtin(BuiltinTy::Bool),
+                    TypedExprKind::Unary {
+                        op: un.op,
+                        operand: Box::new(operand),
+                    },
+                    un.span,
+                )
+            }
+            Expr::Closure(c) => {
+                self.diags.error(
+                    "dbt_lower::E121",
+                    c.span,
+                    "closures are only supported as arguments to `fold_left` and `map`",
+                    "standalone closure not supported",
+                );
+                error_expr(c.span)
+            }
+            Expr::Match(m) => self.check_match(m, expected),
+            Expr::If(i) => self.check_if(i, expected),
+            Expr::Block(b) => self.check_block(b, expected),
+        }
+    }
+
+    fn check_var(&mut self, name: &str, span: Span, expected: Option<&Ty>) -> TypedExpr {
+        if let Some(ty) = self.lookup_var(name).cloned() {
+            return plain(ty, TypedExprKind::Var(name.to_owned()), span);
+        }
+
+        if name == "None" {
+            let ty = match expected {
+                Some(Ty::Option(inner)) => Ty::Option(inner.clone()),
+                _ => Ty::Option(Box::new(Ty::Never)),
+            };
+            return plain(ty, TypedExprKind::NoneLit, span);
+        }
+
+        let expected_asdl = expected.and_then(unwrap_asdl_type_name);
+        let targets = self.schemas.asdl.resolve_ctor(name, expected_asdl);
+        if targets.len() == 1 {
+            let target = targets.into_iter().next().expect("len 1");
+            return self.check_unit_ctor(name, target, span);
+        } else if targets.len() > 1 {
+            let types: Vec<&str> = targets.iter().map(|t| t.type_name.as_str()).collect();
+            self.diags.error(
+                "dbt_lower::E122",
+                span,
+                format!(
+                    "constructor `{name}` is ambiguous across ASDL types `{}`",
+                    types.join("`, `")
+                ),
+                "ambiguous constructor",
+            );
+            return error_expr(span);
+        }
+
+        if matches!(expected, Some(Ty::Token | Ty::TokenSet(_)))
+            && let Some(tok_id) = self.schemas.grammar.token_id(name)
+        {
+            return plain(
+                Ty::TokenSet(vec![tok_id]),
+                TypedExprKind::TokenLit(tok_id),
+                span,
+            );
+        }
+
+        self.diags.error(
+            "dbt_lower::E123",
+            span,
+            format!("undefined variable or constructor `{name}`"),
+            "not found in this scope",
+        );
+        error_expr(span)
+    }
+
+    fn check_unit_ctor(&mut self, name: &str, target: CtorTarget, span: Span) -> TypedExpr {
+        let info = &self.schemas.asdl.layout.types[&target.type_name];
+        let mut defaults = Vec::new();
+        if info.kind != InfoKind::SimpleSum {
+            for field in self.schemas.asdl.fields_of(&target) {
+                let Some(fname) = field.name.as_deref() else {
+                    continue;
+                };
+                if let Some(def) = default_for_field(&field, self.schemas.asdl.has_span_type) {
+                    defaults.push((fname.to_owned(), def));
+                } else {
+                    self.diags.error(
+                        "dbt_lower::E124",
+                        span,
+                        format!(
+                            "constructor `{name}` requires field `{fname}`; write `{name} {{ {fname}: ... }}`"
+                        ),
+                        format!("missing required field `{fname}`"),
+                    );
+                    return error_expr(span);
+                }
+            }
+        }
+        plain(
+            Ty::Asdl(target.type_name.clone()),
+            TypedExprKind::UnitCtor { target, defaults },
+            span,
+        )
+    }
+
+    fn check_struct_lit(
+        &mut self,
+        st: &crate::ast::owned::expr::StructLit,
+        expected: Option<&Ty>,
+    ) -> TypedExpr {
+        let ctor_name = st.ctor.as_str();
+        let expected_asdl = expected.and_then(unwrap_asdl_type_name);
+        let targets = self.schemas.asdl.resolve_ctor(ctor_name, expected_asdl);
+
+        let target = match targets.len() {
+            0 => {
+                self.diags.error(
+                    "dbt_lower::E125",
+                    st.span,
+                    format!("unknown ASDL constructor `{ctor_name}`"),
+                    "unknown constructor",
+                );
+                return error_expr(st.span);
+            }
+            1 => targets.into_iter().next().expect("len 1"),
+            _ => {
+                let types: Vec<&str> = targets.iter().map(|t| t.type_name.as_str()).collect();
+                self.diags.error(
+                    "dbt_lower::E122",
+                    st.span,
+                    format!(
+                        "constructor `{ctor_name}` is ambiguous across ASDL types `{}`",
+                        types.join("`, `")
+                    ),
+                    "ambiguous constructor",
+                );
+                return error_expr(st.span);
+            }
+        };
+
+        let all_fields = self.schemas.asdl.fields_of(&target);
+        let field_map: HashMap<&str, &Field> = all_fields
+            .iter()
+            .filter_map(|f| f.name.as_deref().map(|n| (n, f)))
+            .collect();
+
+        let mut seen = HashSet::new();
+        let mut typed_fields = Vec::with_capacity(st.fields.len());
+
+        for init in &st.fields {
+            let fname = init.name.as_str();
+            if !seen.insert(fname.to_owned()) {
+                self.diags.error(
+                    "dbt_lower::E126",
+                    init.span,
+                    format!("duplicate field `{fname}` in `{ctor_name}`"),
+                    "duplicate field",
+                );
+                continue;
+            }
+            let Some(&field) = field_map.get(fname) else {
+                self.diags.error(
+                    "dbt_lower::E127",
+                    init.span,
+                    format!(
+                        "constructor `{ctor_name}` (on ASDL type `{}`) has no field `{fname}`",
+                        target.type_name
+                    ),
+                    "unknown field",
+                );
+                continue;
+            };
+            let fty = asdl_field_ty(field);
+            let val = self.check_expr(&init.value, Some(&fty));
+            typed_fields.push((fname.to_owned(), val));
+        }
+
+        let mut defaults = Vec::new();
+        let mut missing_required = Vec::new();
+        for field in &all_fields {
+            let Some(fname) = field.name.as_deref() else {
+                continue;
+            };
+            if seen.contains(fname) {
+                continue;
+            }
+            if let Some(def) = default_for_field(field, self.schemas.asdl.has_span_type) {
+                defaults.push((fname.to_owned(), def));
+            } else {
+                missing_required.push((fname.to_owned(), field.ty.clone()));
+            }
+        }
+
+        if !missing_required.is_empty() {
+            let list: Vec<String> = missing_required
+                .iter()
+                .map(|(n, t)| format!("`{n}: {t}`"))
+                .collect();
+            let diag = self.diags.error(
+                "dbt_lower::E128",
+                st.span,
+                format!(
+                    "missing required field(s) {} in constructor `{ctor_name}`",
+                    list.join(", ")
+                ),
+                format!("missing {}", list.join(", ")),
+            );
+            diag.with_help(
+                "only `bool`, `T?`, `T*`, and `span` fields have automatic ASDL elision defaults",
+            );
+        }
+
+        plain(
+            Ty::Asdl(target.type_name.clone()),
+            TypedExprKind::StructLit {
+                target,
+                fields: typed_fields,
+                defaults,
+            },
+            st.span,
+        )
+    }
+
+    fn check_list_lit(
+        &mut self,
+        list: &crate::ast::owned::expr::ListLit,
+        expected: Option<&Ty>,
+    ) -> TypedExpr {
+        let exp_elem = match expected {
+            Some(Ty::List(inner)) => Some(inner.as_ref()),
+            Some(Ty::Option(opt_inner)) => match opt_inner.as_ref() {
+                Ty::List(inner) => Some(inner.as_ref()),
+                _ => None,
+            },
+            _ => None,
+        };
+
+        if list.elems.is_empty() {
+            let elem_ty = exp_elem.cloned().unwrap_or(Ty::Never);
+            return plain(
+                Ty::List(Box::new(elem_ty)),
+                TypedExprKind::ListLit(Vec::new()),
+                list.span,
+            );
+        }
+
+        let mut typed = Vec::with_capacity(list.elems.len());
+        let first = self.check_expr(&list.elems[0], exp_elem);
+        let elem_ty = exp_elem
+            .cloned()
+            .unwrap_or_else(|| first.coerced_ty.clone());
+        typed.push(first);
+        for e in &list.elems[1..] {
+            typed.push(self.check_expr(e, Some(&elem_ty)));
+        }
+        plain(
+            Ty::List(Box::new(elem_ty)),
+            TypedExprKind::ListLit(typed),
+            list.span,
+        )
+    }
+
+    fn check_tuple_lit(
+        &mut self,
+        tup: &crate::ast::owned::expr::TupleLit,
+        expected: Option<&Ty>,
+    ) -> TypedExpr {
+        if tup.elems.is_empty() {
+            return plain(Ty::Unit, TypedExprKind::TupleLit(Vec::new()), tup.span);
+        }
+        let exp_elems = match expected {
+            Some(Ty::Tuple(ts)) if ts.len() == tup.elems.len() => Some(ts.as_slice()),
+            _ => None,
+        };
+        let mut typed = Vec::with_capacity(tup.elems.len());
+        let mut tys = Vec::with_capacity(tup.elems.len());
+        for (i, e) in tup.elems.iter().enumerate() {
+            let te = self.check_expr(e, exp_elems.map(|s| &s[i]));
+            tys.push(te.coerced_ty.clone());
+            typed.push(te);
+        }
+        plain(Ty::Tuple(tys), TypedExprKind::TupleLit(typed), tup.span)
+    }
+
+    fn check_call(
+        &mut self,
+        call: &crate::ast::owned::expr::Call,
+        expected: Option<&Ty>,
+    ) -> TypedExpr {
+        let callee = call.callee.as_str();
+        match callee {
+            "Some" => self.check_some_call(call, expected),
+            "span_of" => self.check_span_of_call(call),
+            "zip" => self.check_zip_call(call),
+            "fold_left" => self.check_fold_left_call(call, expected),
+            "map" => self.check_map_call(call, expected),
+            _ => self.check_extern_fn_call(call),
+        }
+    }
+
+    fn check_some_call(
+        &mut self,
+        call: &crate::ast::owned::expr::Call,
+        expected: Option<&Ty>,
+    ) -> TypedExpr {
+        if call.args.len() != 1 {
+            self.diags.error(
+                "dbt_lower::E129",
+                call.span,
+                format!("`Some` expects 1 argument, found {}", call.args.len()),
+                "wrong argument count",
+            );
+            return error_expr(call.span);
+        }
+        let inner_exp = match expected {
+            Some(Ty::Option(inner)) => Some(inner.as_ref()),
+            _ => None,
+        };
+        let inner = self.check_expr(&call.args[0], inner_exp);
+        let ty = Ty::Option(Box::new(inner.coerced_ty.clone()));
+        plain(ty, TypedExprKind::SomeWrap(Box::new(inner)), call.span)
+    }
+
+    fn check_span_of_call(&mut self, call: &crate::ast::owned::expr::Call) -> TypedExpr {
+        if !self.schemas.asdl.has_span_type {
+            self.diags.error(
+                "dbt_lower::E120",
+                call.span,
+                "`span_of(...)` used, but the ASDL schema defines no `span` type",
+                "ASDL schema has no `span` type",
+            );
+            return error_expr(call.span);
+        }
+        if call.args.len() != 1 {
+            self.diags.error(
+                "dbt_lower::E129",
+                call.span,
+                format!("`span_of` expects 1 argument, found {}", call.args.len()),
+                "wrong argument count",
+            );
+            return error_expr(call.span);
+        }
+        let target = self.check_expr(&call.args[0], None);
+        let target_kind = match &target.coerced_ty {
+            Ty::CstRule(_) => SpanOfKind::CstRule,
+            Ty::Token | Ty::TokenSet(_) => SpanOfKind::Token,
+            Ty::Asdl(name) => {
+                let has_span = self.schemas.asdl.type_info(name).is_some_and(|info| {
+                    info.attributes
+                        .iter()
+                        .chain(info.fields.iter())
+                        .any(|f| f.name.as_deref() == Some("span"))
+                });
+                if !has_span {
+                    self.diags.error(
+                        "dbt_lower::E130",
+                        call.span,
+                        format!("ASDL type `{name}` has no `span` attribute for `span_of(...)`"),
+                        "no `span` attribute",
+                    );
+                    return error_expr(call.span);
+                }
+                let is_compound_sum = self
+                    .schemas
+                    .asdl
+                    .type_info(name)
+                    .is_some_and(|info| info.kind == InfoKind::CompoundSum);
+                SpanOfKind::AsdlNode { is_compound_sum }
+            }
+            Ty::Error => return error_expr(call.span),
+            other => {
+                self.diags.error(
+                    "dbt_lower::E130",
+                    call.span,
+                    format!(
+                        "`span_of` expects a CST node, token, or spanned ASDL value, found `{}`",
+                        other.display(&self.schemas.grammar)
+                    ),
+                    "unsupported `span_of` target",
+                );
+                return error_expr(call.span);
+            }
+        };
+        plain(
+            Ty::Asdl("span".to_owned()),
+            TypedExprKind::SpanOf {
+                target: Box::new(target),
+                target_kind,
+            },
+            call.span,
+        )
+    }
+
+    fn check_zip_call(&mut self, call: &crate::ast::owned::expr::Call) -> TypedExpr {
+        if call.args.len() != 2 {
+            self.diags.error(
+                "dbt_lower::E129",
+                call.span,
+                format!("`zip` expects 2 arguments, found {}", call.args.len()),
+                "wrong argument count",
+            );
+            return error_expr(call.span);
+        }
+        let a = self.check_expr(&call.args[0], None);
+        let b = self.check_expr(&call.args[1], None);
+        let (Ty::List(ta), Ty::List(tb)) = (&a.coerced_ty, &b.coerced_ty) else {
+            if !matches!(
+                (&a.coerced_ty, &b.coerced_ty),
+                (Ty::Error, _) | (_, Ty::Error)
+            ) {
+                self.diags.error(
+                    "dbt_lower::E131",
+                    call.span,
+                    format!(
+                        "`zip` expects two lists, found `{}` and `{}`",
+                        a.coerced_ty.display(&self.schemas.grammar),
+                        b.coerced_ty.display(&self.schemas.grammar)
+                    ),
+                    "expected list arguments",
+                );
+            }
+            return error_expr(call.span);
+        };
+        let ty = Ty::List(Box::new(Ty::Tuple(vec![(**ta).clone(), (**tb).clone()])));
+        plain(ty, TypedExprKind::Zip(Box::new(a), Box::new(b)), call.span)
+    }
+
+    fn check_fold_left_call(
+        &mut self,
+        call: &crate::ast::owned::expr::Call,
+        expected: Option<&Ty>,
+    ) -> TypedExpr {
+        if call.args.len() != 3 {
+            self.diags.error(
+                "dbt_lower::E129",
+                call.span,
+                format!(
+                    "`fold_left` expects 3 arguments `(init, list, |acc, item| body)`, found {}",
+                    call.args.len()
+                ),
+                "wrong argument count",
+            );
+            return error_expr(call.span);
+        }
+        let init = self.check_expr(&call.args[0], expected);
+        let iter = self.check_expr(&call.args[1], None);
+        let elem_ty = match &iter.coerced_ty {
+            Ty::List(e) => (**e).clone(),
+            Ty::Error => Ty::Error,
+            other => {
+                self.diags.error(
+                    "dbt_lower::E131",
+                    call.args[1].span_of(),
+                    format!(
+                        "`fold_left` second argument must be a list, found `{}`",
+                        other.display(&self.schemas.grammar)
+                    ),
+                    "expected list",
+                );
+                Ty::Error
+            }
+        };
+
+        let Expr::Closure(closure) = &call.args[2] else {
+            self.diags.error(
+                "dbt_lower::E131",
+                call.args[2].span_of(),
+                "`fold_left` third argument must be a closure `|acc, item| ...`",
+                "expected closure",
+            );
+            return error_expr(call.span);
+        };
+        if closure.params.len() != 2 {
+            self.diags.error(
+                "dbt_lower::E129",
+                closure.span,
+                format!(
+                    "`fold_left` closure expects 2 parameters `|acc, item|`, found {}",
+                    closure.params.len()
+                ),
+                "expected 2 closure parameters",
+            );
+            return error_expr(call.span);
+        }
+
+        let acc_ty = init.coerced_ty.clone();
+        self.push_scope();
+        let mut bindings = Vec::new();
+        let acc_pat = check_closure_pat(
+            &closure.params[0],
+            &acc_ty,
+            &self.schemas.grammar,
+            &mut bindings,
+            self.diags,
+        );
+        let item_pat = check_closure_pat(
+            &closure.params[1],
+            &elem_ty,
+            &self.schemas.grammar,
+            &mut bindings,
+            self.diags,
+        );
+        for (name, ty, _) in bindings {
+            self.bind(name, ty);
+        }
+        let body = self.check_expr(&closure.body, Some(&acc_ty));
+        self.pop_scope();
+
+        plain(
+            acc_ty,
+            TypedExprKind::FoldLeft {
+                init: Box::new(init),
+                iter: Box::new(iter),
+                acc_pat,
+                item_pat,
+                body: Box::new(body),
+            },
+            call.span,
+        )
+    }
+
+    fn check_map_call(
+        &mut self,
+        call: &crate::ast::owned::expr::Call,
+        expected: Option<&Ty>,
+    ) -> TypedExpr {
+        if call.args.len() != 2 {
+            self.diags.error(
+                "dbt_lower::E129",
+                call.span,
+                format!(
+                    "`map` expects 2 arguments `(list, |item| body)`, found {}",
+                    call.args.len()
+                ),
+                "wrong argument count",
+            );
+            return error_expr(call.span);
+        }
+        let iter = self.check_expr(&call.args[0], None);
+        let elem_ty = match &iter.coerced_ty {
+            Ty::List(e) => (**e).clone(),
+            Ty::Error => Ty::Error,
+            other => {
+                self.diags.error(
+                    "dbt_lower::E131",
+                    call.args[0].span_of(),
+                    format!(
+                        "`map` first argument must be a list, found `{}`",
+                        other.display(&self.schemas.grammar)
+                    ),
+                    "expected list",
+                );
+                Ty::Error
+            }
+        };
+        let Expr::Closure(closure) = &call.args[1] else {
+            self.diags.error(
+                "dbt_lower::E131",
+                call.args[1].span_of(),
+                "`map` second argument must be a closure `|item| ...`",
+                "expected closure",
+            );
+            return error_expr(call.span);
+        };
+        if closure.params.len() != 1 {
+            self.diags.error(
+                "dbt_lower::E129",
+                closure.span,
+                format!(
+                    "`map` closure expects 1 parameter `|item|`, found {}",
+                    closure.params.len()
+                ),
+                "expected 1 closure parameter",
+            );
+            return error_expr(call.span);
+        }
+
+        let exp_out = match expected {
+            Some(Ty::List(inner)) => Some(inner.as_ref()),
+            _ => None,
+        };
+        self.push_scope();
+        let mut bindings = Vec::new();
+        let item_pat = check_closure_pat(
+            &closure.params[0],
+            &elem_ty,
+            &self.schemas.grammar,
+            &mut bindings,
+            self.diags,
+        );
+        for (name, ty, _) in bindings {
+            self.bind(name, ty);
+        }
+        let body = self.check_expr(&closure.body, exp_out);
+        self.pop_scope();
+
+        let out_ty = Ty::List(Box::new(body.coerced_ty.clone()));
+        plain(
+            out_ty,
+            TypedExprKind::MapList {
+                iter: Box::new(iter),
+                item_pat,
+                body: Box::new(body),
+            },
+            call.span,
+        )
+    }
+
+    fn check_extern_fn_call(&mut self, call: &crate::ast::owned::expr::Call) -> TypedExpr {
+        let name = call.callee.as_str();
+        let Some(&fn_id) = self.decls.extern_by_name.get(name) else {
+            self.diags.error(
+                "dbt_lower::E132",
+                call.span,
+                format!("undefined function `{name}`"),
+                "unknown function",
+            );
+            return error_expr(call.span);
+        };
+        let sig = &self.decls.extern_fns[fn_id.0];
+        if sig.fallible {
+            self.direct_fallible = true;
+        }
+        if call.args.len() != sig.params.len() {
+            self.diags.error(
+                "dbt_lower::E129",
+                call.span,
+                format!(
+                    "`extern fn {name}` expects {} argument(s), found {}",
+                    sig.params.len(),
+                    call.args.len()
+                ),
+                "wrong argument count",
+            );
+            return error_expr(call.span);
+        }
+        let mut args = Vec::with_capacity(call.args.len());
+        for (arg, (_, param_ty)) in call.args.iter().zip(sig.params.iter()) {
+            let checked = self.check_expr(arg, Some(param_ty));
+            record_raw_cst_leaves(param_ty, &mut self.extern_cst_leaves);
+            args.push(checked);
+        }
+        plain(
+            sig.ret_ty.clone(),
+            TypedExprKind::ExternCall { fn_id, args },
+            call.span,
+        )
+    }
+
+    fn check_method_call(
+        &mut self,
+        mc: &crate::ast::owned::expr::MethodCall,
+        expected: Option<&Ty>,
+    ) -> TypedExpr {
+        let receiver = self.check_expr(&mc.receiver, None);
+        let recv_ty = receiver.coerced_ty.clone();
+        if matches!(recv_ty, Ty::Error) {
+            return error_expr(mc.span);
+        }
+        let method = mc.method.as_str();
+        match method {
+            "is_some" | "is_none" => {
+                if !matches!(recv_ty, Ty::Option(_)) || !mc.args.is_empty() {
+                    self.diags.error(
+                        "dbt_lower::E133",
+                        mc.span,
+                        format!(
+                            "`.{method}()` requires an optional receiver with 0 arguments, found `{}`",
+                            recv_ty.display(&self.schemas.grammar)
+                        ),
+                        "invalid method call",
+                    );
+                    return error_expr(mc.span);
+                }
+                let kind = if method == "is_some" {
+                    BuiltinMethod::IsSome
+                } else {
+                    BuiltinMethod::IsNone
+                };
+                plain(
+                    Ty::Builtin(BuiltinTy::Bool),
+                    TypedExprKind::MethodCall {
+                        receiver: Box::new(receiver),
+                        method: kind,
+                        args: Vec::new(),
+                    },
+                    mc.span,
+                )
+            }
+            "is_empty" | "len" => {
+                if !matches!(recv_ty, Ty::List(_) | Ty::Builtin(BuiltinTy::String))
+                    || !mc.args.is_empty()
+                {
+                    self.diags.error(
+                        "dbt_lower::E133",
+                        mc.span,
+                        format!(
+                            "`.{method}()` requires a list or string receiver with 0 arguments, found `{}`",
+                            recv_ty.display(&self.schemas.grammar)
+                        ),
+                        "invalid method call",
+                    );
+                    return error_expr(mc.span);
+                }
+                let (kind, ret) = if method == "is_empty" {
+                    (BuiltinMethod::IsEmpty, Ty::Builtin(BuiltinTy::Bool))
+                } else {
+                    (BuiltinMethod::Len, Ty::Builtin(BuiltinTy::Int))
+                };
+                plain(
+                    ret,
+                    TypedExprKind::MethodCall {
+                        receiver: Box::new(receiver),
+                        method: kind,
+                        args: Vec::new(),
+                    },
+                    mc.span,
+                )
+            }
+            "text" => {
+                if !matches!(recv_ty, Ty::CstRule(_) | Ty::Token | Ty::TokenSet(_))
+                    || !mc.args.is_empty()
+                {
+                    self.diags.error(
+                        "dbt_lower::E133",
+                        mc.span,
+                        format!(
+                            "`.text()` requires a CST node or token receiver with 0 arguments, found `{}`",
+                            recv_ty.display(&self.schemas.grammar)
+                        ),
+                        "invalid method call",
+                    );
+                    return error_expr(mc.span);
+                }
+                plain(
+                    Ty::Builtin(BuiltinTy::String),
+                    TypedExprKind::MethodCall {
+                        receiver: Box::new(receiver),
+                        method: BuiltinMethod::Text,
+                        args: Vec::new(),
+                    },
+                    mc.span,
+                )
+            }
+            "trim" => {
+                if !matches!(recv_ty, Ty::Builtin(BuiltinTy::String)) || !mc.args.is_empty() {
+                    self.diags.error(
+                        "dbt_lower::E133",
+                        mc.span,
+                        format!(
+                            "`.trim()` requires a string receiver with 0 arguments, found `{}`",
+                            recv_ty.display(&self.schemas.grammar)
+                        ),
+                        "invalid method call",
+                    );
+                    return error_expr(mc.span);
+                }
+                plain(
+                    Ty::Builtin(BuiltinTy::String),
+                    TypedExprKind::MethodCall {
+                        receiver: Box::new(receiver),
+                        method: BuiltinMethod::Trim,
+                        args: Vec::new(),
+                    },
+                    mc.span,
+                )
+            }
+            "unwrap_or" => {
+                let Ty::Option(inner) = recv_ty else {
+                    self.diags.error(
+                        "dbt_lower::E133",
+                        mc.span,
+                        format!(
+                            "`.unwrap_or(...)` requires an optional receiver, found `{}`",
+                            recv_ty.display(&self.schemas.grammar)
+                        ),
+                        "invalid method call",
+                    );
+                    return error_expr(mc.span);
+                };
+                if mc.args.len() != 1 {
+                    self.diags.error(
+                        "dbt_lower::E129",
+                        mc.span,
+                        format!("`.unwrap_or` expects 1 argument, found {}", mc.args.len()),
+                        "wrong argument count",
+                    );
+                    return error_expr(mc.span);
+                }
+                let target_ty = expected.unwrap_or(&inner);
+                let def = self.check_expr(&mc.args[0], Some(target_ty));
+                let receiver = self.coerce(receiver, &Ty::Option(Box::new(def.coerced_ty.clone())));
+                plain(
+                    def.coerced_ty.clone(),
+                    TypedExprKind::MethodCall {
+                        receiver: Box::new(receiver),
+                        method: BuiltinMethod::UnwrapOr,
+                        args: vec![def],
+                    },
+                    mc.span,
+                )
+            }
+            _ => {
+                self.diags.error(
+                    "dbt_lower::E133",
+                    mc.span,
+                    format!(
+                        "unknown method `{method}` on type `{}`",
+                        recv_ty.display(&self.schemas.grammar)
+                    ),
+                    "unknown method",
+                );
+                error_expr(mc.span)
+            }
+        }
+    }
+
+    fn check_lower_call(
+        &mut self,
+        lc: &crate::ast::owned::expr::LowerCall,
+        expected: Option<&Ty>,
+    ) -> TypedExpr {
+        let target = self.check_expr(&lc.target, None);
+        let Ty::CstRule(rule_idx) = target.coerced_ty else {
+            if !matches!(target.coerced_ty, Ty::Error) {
+                self.diags.error(
+                    "dbt_lower::E134",
+                    lc.span,
+                    format!(
+                        "`lower` target must be a `@rule` CST node, found `{}`",
+                        target.coerced_ty.display(&self.schemas.grammar)
+                    ),
+                    "expected CST rule node",
+                );
+            }
+            return error_expr(lc.span);
+        };
+
+        let Some(rule_id) = self.resolve_lower_target(
+            lc.rule_name.map(|id| id.as_str()),
+            rule_idx,
+            lc.args.len(),
+            expected,
+            lc.span,
+        ) else {
+            return error_expr(lc.span);
+        };
+
+        let sig = &self.decls.rule_sigs[rule_id.0];
+        let mut provided: HashMap<&str, &Expr> = HashMap::new();
+        for na in &lc.args {
+            if provided.insert(na.name.as_str(), &na.value).is_some() {
+                self.diags.error(
+                    "dbt_lower::E126",
+                    na.span,
+                    format!("duplicate named argument `{}` in `lower` call", na.name),
+                    "duplicate argument",
+                );
+            }
+        }
+
+        let mut ordered_args = Vec::with_capacity(sig.params.len());
+        let mut used = HashSet::new();
+        for (pname, pty) in &sig.params {
+            if let Some(&val_expr) = provided.get(pname.as_str()) {
+                used.insert(pname.as_str());
+                ordered_args.push(self.check_expr(val_expr, Some(pty)));
+            } else {
+                self.diags.error(
+                    "dbt_lower::E129",
+                    lc.span,
+                    format!("missing named argument `{pname}` in `lower {}`", sig.name),
+                    format!("missing `{pname} = ...`"),
+                );
+                ordered_args.push(error_expr(lc.span));
+            }
+        }
+        for na in &lc.args {
+            if !used.contains(na.name.as_str()) {
+                self.diags.error(
+                    "dbt_lower::E129",
+                    na.span,
+                    format!("rule `{}` has no parameter named `{}`", sig.name, na.name),
+                    "unknown parameter",
+                );
+            }
+        }
+
+        self.callees.insert(rule_id);
+        plain(
+            sig.ret_ty.clone(),
+            TypedExprKind::LowerCall {
+                rule_id,
+                target: Box::new(target),
+                args: ordered_args,
+            },
+            lc.span,
+        )
+    }
+
+    fn resolve_lower_target(
+        &mut self,
+        explicit_name: Option<&str>,
+        target_grammar_rule: usize,
+        extra_arg_count: usize,
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> Option<RuleId> {
+        let candidates: Vec<RuleId> = if let Some(name) = explicit_name {
+            self.decls
+                .rules_by_name
+                .get(name)
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            self.decls
+                .rules_by_grammar
+                .get(&target_grammar_rule)
+                .cloned()
+                .unwrap_or_default()
+        };
+
+        let matching: Vec<RuleId> = candidates
+            .into_iter()
+            .filter(|id| {
+                let sig = &self.decls.rule_sigs[id.0];
+                sig.grammar_rule_index == target_grammar_rule && sig.params.len() == extra_arg_count
+            })
+            .collect();
+
+        if matching.is_empty() {
+            let gname = &self.schemas.grammar.rule(target_grammar_rule).name;
+            self.diags.error(
+                "dbt_lower::E135",
+                span,
+                format!(
+                    "no lowering rule found for grammar rule `{gname}` with {extra_arg_count} extra argument(s)"
+                ),
+                "no matching lowering rule",
+            );
+            return None;
+        }
+        if matching.len() == 1 {
+            return Some(matching[0]);
+        }
+
+        if let Some(exp) = expected {
+            let by_ret: Vec<RuleId> = matching
+                .iter()
+                .copied()
+                .filter(|id| self.decls.rule_sigs[id.0].ret_ty == *exp)
+                .collect();
+            if by_ret.len() == 1 {
+                return Some(by_ret[0]);
+            }
+        }
+
+        let defaults: Vec<RuleId> = matching
+            .iter()
+            .copied()
+            .filter(|id| self.decls.rule_sigs[id.0].is_default)
+            .collect();
+        if defaults.len() == 1 {
+            return Some(defaults[0]);
+        }
+
+        let gname = &self.schemas.grammar.rule(target_grammar_rule).name;
+        self.diags.error(
+            "dbt_lower::E136",
+            span,
+            format!("multiple lowering rules match grammar rule `{gname}`; mark one `default` or specify an explicit `lower`"),
+            "ambiguous lowering rule",
+        );
+        None
+    }
+
+    fn check_binary(
+        &mut self,
+        bin: &crate::ast::owned::expr::Binary,
+        expected: Option<&Ty>,
+    ) -> TypedExpr {
+        match bin.op {
+            BinOp::Concat => {
+                let exp_list = match expected {
+                    Some(Ty::List(_)) => expected,
+                    Some(Ty::Option(inner)) if matches!(inner.as_ref(), Ty::List(_)) => {
+                        Some(inner.as_ref())
+                    }
+                    _ => None,
+                };
+                let left = self.check_expr(&bin.left, exp_list);
+                let list_ty = match exp_list {
+                    Some(t) => t.clone(),
+                    None => left.coerced_ty.clone(),
+                };
+                let right = self.check_expr(&bin.right, Some(&list_ty));
+                if !matches!(list_ty, Ty::List(_) | Ty::Error) {
+                    self.diags.error(
+                        "dbt_lower::E137",
+                        bin.span,
+                        format!(
+                            "`++` requires list operands, found `{}`",
+                            list_ty.display(&self.schemas.grammar)
+                        ),
+                        "expected list",
+                    );
+                    return error_expr(bin.span);
+                }
+                plain(
+                    list_ty,
+                    TypedExprKind::Binary {
+                        op: BinOp::Concat,
+                        left: Box::new(left),
+                        right: Box::new(right),
+                    },
+                    bin.span,
+                )
+            }
+            BinOp::Or | BinOp::And => {
+                let bool_ty = Ty::Builtin(BuiltinTy::Bool);
+                let left = self.check_expr(&bin.left, Some(&bool_ty));
+                let right = self.check_expr(&bin.right, Some(&bool_ty));
+                plain(
+                    bool_ty,
+                    TypedExprKind::Binary {
+                        op: bin.op,
+                        left: Box::new(left),
+                        right: Box::new(right),
+                    },
+                    bin.span,
+                )
+            }
+            BinOp::Eq | BinOp::NotEq => {
+                let left = self.check_expr(&bin.left, None);
+                let right = self.check_expr(&bin.right, Some(&left.coerced_ty));
+                plain(
+                    Ty::Builtin(BuiltinTy::Bool),
+                    TypedExprKind::Binary {
+                        op: bin.op,
+                        left: Box::new(left),
+                        right: Box::new(right),
+                    },
+                    bin.span,
+                )
+            }
+        }
+    }
+
+    fn check_match(
+        &mut self,
+        m: &crate::ast::owned::expr::Match,
+        expected: Option<&Ty>,
+    ) -> TypedExpr {
+        let scrutinee = self.check_expr(&m.scrutinee, None);
+        if let Ty::CstRule(rule_idx) = scrutinee.coerced_ty {
+            return self.check_cst_match(scrutinee, rule_idx, &m.arms, m.span, expected);
+        }
+
+        let scrut_ty = scrutinee.coerced_ty.clone();
+        let mut typed_arms = Vec::with_capacity(m.arms.len());
+        let mut arm_ty: Option<Ty> = expected.cloned();
+
+        for arm in &m.arms {
+            let mut pat_bindings: Option<Vec<(String, Ty, Span)>> = None;
+            let mut typed_pats = Vec::with_capacity(arm.patterns.len());
+            for pat in &arm.patterns {
+                let mut b = Vec::new();
+                let tp = check_match_pat(pat, &scrut_ty, self.schemas, &mut b, self.diags);
+                if let Some(prev) = &pat_bindings {
+                    let prev_names: HashSet<&str> =
+                        prev.iter().map(|(n, _, _)| n.as_str()).collect();
+                    let cur_names: HashSet<&str> = b.iter().map(|(n, _, _)| n.as_str()).collect();
+                    if prev_names != cur_names {
+                        self.diags.error(
+                            "dbt_lower::E138",
+                            arm.span,
+                            "alternatives in an OR-pattern must bind the exact same variable names",
+                            "mismatched bindings across `|`",
+                        );
+                    }
+                } else {
+                    pat_bindings = Some(b);
+                }
+                typed_pats.push(tp);
+            }
+
+            self.push_scope();
+            for (name, ty, _) in pat_bindings.unwrap_or_default() {
+                self.bind(name, ty);
+            }
+            let body = self.check_expr(&arm.body, arm_ty.as_ref());
+            self.pop_scope();
+
+            if arm_ty.is_none() && !matches!(body.coerced_ty, Ty::Never | Ty::Error) {
+                arm_ty = Some(body.coerced_ty.clone());
+            }
+            typed_arms.push(TypedMatchArm {
+                patterns: typed_pats,
+                body,
+                span: arm.span,
+            });
+        }
+
+        let res_ty = arm_ty.unwrap_or(Ty::Never);
+        plain(
+            res_ty,
+            TypedExprKind::Match {
+                scrutinee: Box::new(scrutinee),
+                arms: typed_arms,
+            },
+            m.span,
+        )
+    }
+
+    fn check_cst_match(
+        &mut self,
+        scrutinee: TypedExpr,
+        rule_idx: usize,
+        arms: &[MatchArm],
+        match_span: Span,
+        expected: Option<&Ty>,
+    ) -> TypedExpr {
+        let g4_rule = self.schemas.grammar.rule(rule_idx);
+        let auto = self.projected.rule(rule_idx);
+        let mut already_covered = BTreeSet::new();
+        let mut has_wildcard = false;
+        let mut typed_arms = Vec::with_capacity(arms.len());
+        let mut arm_ty: Option<Ty> = expected.cloned();
+
+        for arm in arms {
+            if arm.patterns.len() != 1 {
+                self.diags.error(
+                    "dbt_lower::E139",
+                    arm.span,
+                    "inline CST `match` arms do not support top-level `|` pattern lists; write separate arms",
+                    "split into separate arms",
+                );
+                continue;
+            }
+            let body_is_unsupported = is_unsupported_expr(&arm.body);
+            let pat = &arm.patterns[0];
+
+            let (alt_label, ebnf_elems, var_catch_all): (
+                Option<&str>,
+                Vec<EbnfElem>,
+                Option<&str>,
+            ) = match pat {
+                MatchPat::PatCstAlt(c) => {
+                    (c.alt_label.map(|id| id.as_str()), c.pattern.clone(), None)
+                }
+                MatchPat::PatWildcard(w) => (
+                    None,
+                    vec![EbnfElem {
+                        binding: None,
+                        bind_kind: None,
+                        atom: Box::new(EbnfAtom::EbnfWildcard(Box::new(
+                            crate::ast::owned::ebnf_atom::EbnfWildcard { span: w.span },
+                        ))),
+                        quant: AstQuant::One,
+                        span: w.span,
+                    }],
+                    None,
+                ),
+                MatchPat::PatIdent(id) => {
+                    let synth = vec![EbnfElem {
+                        binding: None,
+                        bind_kind: None,
+                        atom: Box::new(EbnfAtom::EbnfIdent(Box::new(
+                            crate::ast::owned::ebnf_atom::EbnfIdent {
+                                name: id.name,
+                                span: id.span,
+                            },
+                        ))),
+                        quant: AstQuant::One,
+                        span: id.span,
+                    }];
+                    if self.matches_single_elem_alt(rule_idx, &synth) {
+                        (None, synth, None)
+                    } else if looks_like_constant_or_variant(id.name.as_str()) {
+                        self.diags.error(
+                            "dbt_lower::E115",
+                            id.span,
+                            format!(
+                                "unresolved pattern identifier `{}` for CST rule `@{}`",
+                                id.name, g4_rule.name
+                            ),
+                            "unknown token or alternative",
+                        );
+                        continue;
+                    } else {
+                        (None, Vec::new(), Some(id.name.as_str()))
+                    }
+                }
+                other => {
+                    self.diags.error(
+                        "dbt_lower::E112",
+                        arm.span,
+                        format!(
+                            "cannot match CST rule `@{}` with non-CST pattern",
+                            g4_rule.name
+                        ),
+                        "expected CST EBNF pattern",
+                    );
+                    let _ = other;
+                    continue;
+                }
+            };
+
+            let aligned = if let Some(var_name) = var_catch_all {
+                let remaining: Vec<usize> = (0..g4_rule.alternatives.len())
+                    .filter(|idx| !already_covered.contains(idx))
+                    .collect();
+                has_wildcard = true;
+                self.push_scope();
+                self.bind(var_name, Ty::CstRule(rule_idx));
+                let body = self.check_expr(&arm.body, arm_ty.as_ref());
+                self.pop_scope();
+                if arm_ty.is_none() && !matches!(body.coerced_ty, Ty::Never | Ty::Error) {
+                    arm_ty = Some(body.coerced_ty.clone());
+                }
+                for &idx in &remaining {
+                    already_covered.insert(idx);
+                }
+                typed_arms.push(TypedRuleArm {
+                    alt_label: None,
+                    matched_alts: remaining,
+                    is_token_wildcard: false,
+                    wildcard_binding: Some(var_name.to_owned()),
+                    is_catch_all: true,
+                    slots: Vec::new(),
+                    body,
+                    span: arm.span,
+                });
+                continue;
+            } else {
+                align_rule_arm(
+                    g4_rule,
+                    auto,
+                    alt_label,
+                    &ebnf_elems,
+                    arm.span,
+                    body_is_unsupported,
+                    &already_covered,
+                    &self.schemas.grammar,
+                    self.diags,
+                )
+            };
+
+            let Some(aligned) = aligned else {
+                continue;
+            };
+            if aligned.is_catch_all {
+                has_wildcard = true;
+            }
+            for &idx in &aligned.matched_alts {
+                already_covered.insert(idx);
+            }
+
+            self.push_scope();
+            if let Some(wb) = &aligned.wildcard_binding {
+                self.bind(wb.clone(), Ty::Token);
+            }
+            for slot in &aligned.slots {
+                self.bind(slot.name.clone(), slot.ty.clone());
+            }
+            let body = self.check_expr(&arm.body, arm_ty.as_ref());
+            self.pop_scope();
+
+            if arm_ty.is_none() && !matches!(body.coerced_ty, Ty::Never | Ty::Error) {
+                arm_ty = Some(body.coerced_ty.clone());
+            }
+
+            typed_arms.push(TypedRuleArm {
+                alt_label: alt_label.map(str::to_owned),
+                matched_alts: aligned.matched_alts,
+                is_token_wildcard: aligned.is_token_wildcard,
+                wildcard_binding: aligned.wildcard_binding,
+                is_catch_all: aligned.is_catch_all,
+                slots: aligned.slots,
+                body,
+                span: arm.span,
+            });
+        }
+
+        self.inline_cst_matches.push(InlineCstMatchSite {
+            grammar_rule_index: rule_idx,
+            covered_alts: already_covered.into_iter().collect(),
+            has_wildcard,
+            span: match_span,
+        });
+
+        let res_ty = arm_ty.unwrap_or(Ty::Never);
+        plain(
+            res_ty,
+            TypedExprKind::CstMatch {
+                scrutinee: Box::new(scrutinee),
+                grammar_rule_index: rule_idx,
+                arms: typed_arms,
+            },
+            match_span,
+        )
+    }
+
+    fn matches_single_elem_alt(&self, rule_idx: usize, synth: &[EbnfElem]) -> bool {
+        let g4_rule = self.schemas.grammar.rule(rule_idx);
+        let auto = self.projected.rule(rule_idx);
+        let mut scratch = DiagCollector::new(std::sync::Arc::clone(self.diags.source()));
+        let empty = BTreeSet::new();
+        align_rule_arm(
+            g4_rule,
+            auto,
+            None,
+            synth,
+            Span { start: 0, end: 0 },
+            true,
+            &empty,
+            &self.schemas.grammar,
+            &mut scratch,
+        )
+        .is_some()
+    }
+
+    fn check_if(&mut self, i: &crate::ast::owned::expr::If, expected: Option<&Ty>) -> TypedExpr {
+        let cond = self.check_expr(&i.cond, Some(&Ty::Builtin(BuiltinTy::Bool)));
+        let then_branch = self.check_expr(&i.then_branch, expected);
+        let else_exp = expected.or_else(|| {
+            (!matches!(then_branch.coerced_ty, Ty::Never | Ty::Error))
+                .then_some(&then_branch.coerced_ty)
+        });
+        let else_branch = self.check_expr(&i.else_branch, else_exp);
+        let ty = if matches!(then_branch.coerced_ty, Ty::Never) {
+            else_branch.coerced_ty.clone()
+        } else {
+            then_branch.coerced_ty.clone()
+        };
+        plain(
+            ty,
+            TypedExprKind::If {
+                cond: Box::new(cond),
+                then_branch: Box::new(then_branch),
+                else_branch: Box::new(else_branch),
+            },
+            i.span,
+        )
+    }
+
+    fn check_block(
+        &mut self,
+        b: &crate::ast::owned::expr::Block,
+        expected: Option<&Ty>,
+    ) -> TypedExpr {
+        self.push_scope();
+        let mut stmts = Vec::with_capacity(b.stmts.len());
+        for s in &b.stmts {
+            let val = self.check_expr(&s.value, None);
+            let mut bindings = Vec::new();
+            let pat = check_closure_pat(
+                &s.pat,
+                &val.coerced_ty,
+                &self.schemas.grammar,
+                &mut bindings,
+                self.diags,
+            );
+            for (name, ty, _) in bindings {
+                self.bind(name, ty);
+            }
+            stmts.push((pat, val));
+        }
+        let tail = self.check_expr(&b.tail, expected);
+        self.pop_scope();
+        let ty = tail.coerced_ty.clone();
+        plain(
+            ty,
+            TypedExprKind::Block {
+                stmts,
+                tail: Box::new(tail),
+            },
+            b.span,
+        )
+    }
+
+    /// Inserts a type-directed coercion from `expr.coerced_ty` to `expected` or records a type error.
+    pub(crate) fn coerce(&mut self, mut expr: TypedExpr, expected: &Ty) -> TypedExpr {
+        if matches!(expr.coerced_ty, Ty::Never | Ty::Error) || matches!(expected, Ty::Error) {
+            expr.coerced_ty = expected.clone();
+            return expr;
+        }
+        if expr.coerced_ty == *expected {
+            return expr;
+        }
+
+        if let Some((coercion, new_callees)) = self.find_coercion(&expr.coerced_ty, expected) {
+            for r in new_callees {
+                self.callees.insert(r);
+            }
+            expr.coercion = coercion;
+            expr.coerced_ty = expected.clone();
+            return expr;
+        }
+
+        self.diags.error(
+            "dbt_lower::E140",
+            expr.span,
+            format!(
+                "type mismatch: expected `{}`, found `{}`",
+                expected.display(&self.schemas.grammar),
+                expr.coerced_ty.display(&self.schemas.grammar)
+            ),
+            format!("expected `{}`", expected.display(&self.schemas.grammar)),
+        );
+        expr.coerced_ty = Ty::Error;
+        expr
+    }
+
+    fn find_coercion(&self, from: &Ty, to: &Ty) -> Option<(Coercion, Vec<RuleId>)> {
+        if from == to || matches!(from, Ty::Never | Ty::Error) {
+            return Some((Coercion::Identity, Vec::new()));
+        }
+        if matches!(from, Ty::TokenSet(_)) && matches!(to, Ty::Token) {
+            return Some((Coercion::WidenToken, Vec::new()));
+        }
+        if let (Ty::Builtin(a), Ty::Builtin(b)) = (from, to)
+            && a.is_integer()
+            && b.is_integer()
+        {
+            return Some((Coercion::IntCast(*b), Vec::new()));
+        }
+        if let Ty::CstRule(rule_idx) = from
+            && !matches!(to, Ty::CstRule(_))
+            && let Some(rule_id) = self.find_implicit_rule(*rule_idx, to)
+        {
+            return Some((Coercion::LowerRule { rule_id }, vec![rule_id]));
+        }
+        if let (Ty::Option(fa), Ty::Option(tb)) = (from, to) {
+            let (inner, callees) = self.find_coercion(fa, tb)?;
+            return Some((Coercion::MapOption(Box::new(inner)), callees));
+        }
+        if let (Ty::List(fa), Ty::List(tb)) = (from, to) {
+            let (inner, callees) = self.find_coercion(fa, tb)?;
+            return Some((Coercion::MapList(Box::new(inner)), callees));
+        }
+        if let Ty::Option(tb) = to
+            && !matches!(from, Ty::Option(_))
+        {
+            let (inner, callees) = self.find_coercion(from, tb)?;
+            return Some((Coercion::WrapSome(Box::new(inner)), callees));
+        }
+        None
+    }
+
+    fn find_implicit_rule(&self, grammar_rule_index: usize, target: &Ty) -> Option<RuleId> {
+        let candidates = self.decls.rules_by_grammar.get(&grammar_rule_index)?;
+        let exact: Vec<RuleId> = candidates
+            .iter()
+            .copied()
+            .filter(|id| {
+                let sig = &self.decls.rule_sigs[id.0];
+                sig.params.is_empty() && sig.ret_ty == *target
+            })
+            .collect();
+        if exact.len() == 1 {
+            return Some(exact[0]);
+        }
+        let defaults: Vec<RuleId> = exact
+            .into_iter()
+            .filter(|id| self.decls.rule_sigs[id.0].is_default)
+            .collect();
+        if defaults.len() == 1 {
+            return Some(defaults[0]);
+        }
+        None
+    }
+}
+
+fn plain(ty: Ty, kind: TypedExprKind, span: Span) -> TypedExpr {
+    TypedExpr {
+        coerced_ty: ty.clone(),
+        ty,
+        coercion: Coercion::Identity,
+        kind,
+        span,
+    }
+}
+
+fn error_expr(span: Span) -> TypedExpr {
+    plain(Ty::Error, TypedExprKind::Error, span)
+}
+
+fn unwrap_asdl_type_name(ty: &Ty) -> Option<&str> {
+    match ty {
+        Ty::Asdl(name) => Some(name.as_str()),
+        Ty::Option(inner) => unwrap_asdl_type_name(inner),
+        _ => None,
+    }
+}
+
+/// Computes the canonical ASDL elision default for an omitted field, if one exists.
+#[must_use]
+pub(crate) fn default_for_field(field: &Field, has_span_type: bool) -> Option<DefaultFieldValue> {
+    if field.opt {
+        Some(DefaultFieldValue::None)
+    } else if field.seq {
+        Some(DefaultFieldValue::EmptyVec)
+    } else if field.ty == "bool" {
+        Some(DefaultFieldValue::False)
+    } else if has_span_type && field.name.as_deref() == Some("span") && field.ty == "span" {
+        Some(DefaultFieldValue::CurrentSpan)
+    } else {
+        None
+    }
+}
+
+/// Returns `true` when an expression immediately diverges via `unsupported!(...)`.
+#[must_use]
+pub(crate) fn is_unsupported_expr(expr: &Expr) -> bool {
+    match expr {
+        Expr::Unsupported(_) => true,
+        Expr::Block(b) => is_unsupported_expr(&b.tail),
+        _ => false,
+    }
+}
+
+fn record_raw_cst_leaves(ty: &Ty, out: &mut HashSet<usize>) {
+    match ty {
+        Ty::CstRule(idx) => {
+            out.insert(*idx);
+        }
+        Ty::Option(inner) | Ty::List(inner) => record_raw_cst_leaves(inner, out),
+        Ty::Tuple(elems) => {
+            for e in elems {
+                record_raw_cst_leaves(e, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+trait ExprSpanExt {
+    fn span_of(&self) -> Span;
+}
+
+impl ExprSpanExt for Expr {
+    fn span_of(&self) -> Span {
+        match self {
+            Self::Var(b) => b.span,
+            Self::StrLit(b) => b.span,
+            Self::IntLit(b) => b.span,
+            Self::BoolLit(b) => b.span,
+            Self::CurrentSpan(b) => b.span,
+            Self::StructLit(b) => b.span,
+            Self::ListLit(b) => b.span,
+            Self::TupleLit(b) => b.span,
+            Self::Call(b) => b.span,
+            Self::MethodCall(b) => b.span,
+            Self::LowerCall(b) => b.span,
+            Self::Unsupported(b) => b.span,
+            Self::Matches(b) => b.span,
+            Self::Binary(b) => b.span,
+            Self::Unary(b) => b.span,
+            Self::Closure(b) => b.span,
+            Self::Match(b) => b.span,
+            Self::If(b) => b.span,
+            Self::Block(b) => b.span,
+        }
+    }
+}

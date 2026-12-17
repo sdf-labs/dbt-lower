@@ -1,0 +1,17 @@
+---
+source: crates/dbt-lower/tests/diagnostics.rs
+expression: render_diag(err)
+---
+  × failed to check `incomplete_token_match.lower` (1 error)
+
+Error: dbt_lower::E204
+
+  × non-exhaustive `match`: pattern `MINUS` not covered
+    ╭─[incomplete_token_match.lower:8:17]
+  7 │                 left: l,
+  8 │ ╭─▶             op: match op {
+  9 │ │                   PLUS => Add,
+ 10 │ ├─▶             },
+    · ╰──── missing `MINUS`
+ 11 │                 right: r,
+    ╰────

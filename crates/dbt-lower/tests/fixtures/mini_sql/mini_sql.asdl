@@ -1,0 +1,47 @@
+-- mini_sql.asdl -- Compact SQL AST for dbt-lower Phase 2 end-to-end witness tests.
+
+module MiniSql
+{
+  span = (int start, int end)
+
+  file = (stmt* statements)
+
+  bin_op = Eq | NotEq | Lt | Gt | Add | Sub
+
+  set_op_kind = Union | Except
+
+  stmt = QueryStmt(query_body body)
+       | CreateTable(identifier name,
+                     bool replace,
+                     bool temporary,
+                     bool if_not_exists,
+                     column_def* columns,
+                     table_constraint* constraints,
+                     identifier? tag_name,
+                     int? tag_num)
+       | DropTable(identifier name, bool if_exists)
+       attributes (span span)
+
+  column_def = (identifier name, identifier data_type, bool not_null)
+               attributes (span span)
+
+  table_constraint = (identifier name, identifier column)
+                     attributes (span span)
+
+  query_body = Select(expr* projection, identifier? from_table, expr? filter)
+             | SetOperation(set_op_kind op, bool all, bool by_name,
+                            query_body left, query_body right)
+             attributes (span span)
+
+  expr = Ident(identifier name)
+       | IntLit(int value)
+       | StrLit(string value)
+       | NullLit
+       | BinaryOp(expr left, bin_op op, expr right)
+       | IsNull(expr e, bool negated)
+       | Between(expr e, bool negated, expr low, expr high)
+       | Tuple(expr* items)
+       | Subquery(query_body body)
+       | WrappedSubquery(query_body body)
+       attributes (span span)
+}

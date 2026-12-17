@@ -1,0 +1,18 @@
+---
+source: crates/dbt-lower/tests/diagnostics.rs
+expression: render_diag(err)
+---
+  × failed to check `unused_cst.lower` (1 error)
+
+Error: dbt_lower::E202
+
+  × bound CST subrule `rhs: @add_expr` is never lowered or used
+   ╭─[unused_cst.lower:6:11]
+ 5 │     entry rule pred_suffix(left: expr, span: span) -> expr {
+ 6 │         _ rhs=add_expr => left,
+   ·           ──────┬─────
+   ·                 ╰── unused CST binding
+ 7 │         IS not=NOT? NULL => IsNull { span, e: left, negated: not.is_some() },
+   ╰────
+  help: lower this binding, pass it to an `extern fn`, or explicitly discard
+        it with `_`
