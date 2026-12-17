@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0](https://github.com/sdf-labs/dbt-lower/compare/dbt-lower-runtime-v0.1.0...dbt-lower-runtime-v1.0.0) - 2026-12-17
+
+### Other
+
+- promote `dbt-lower-runtime` to 1.0.0 stable release
+
 ## [0.1.0](https://github.com/sdf-labs/dbt-lower/releases/tag/dbt-lower-runtime-v0.1.0) - 2026-12-17
 
 ### Added

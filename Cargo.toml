@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/dbt-lower", "crates/dbt-lower-runtime", "crates/mini-sql-witness"]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.96"
 authors = ["Bo Lin <bo@dreamsphere.org>"]
@@ -15,7 +15,7 @@ bumpalo = { version = "3", features = ["collections"] }
 dbt-antlr-codegen = { version = "0.19.0", default-features = false }
 dbt-antlr-runtime = "0.19.0"
 dbt-asdl = "2.1.1"
-dbt-lower-runtime = { version = "0.1.0", path = "crates/dbt-lower-runtime" }
+dbt-lower-runtime = { version = "1.0.0", path = "crates/dbt-lower-runtime" }
 insta = "1"
 minijinja = "2"
 serde = { version = "1", features = ["derive"] }
