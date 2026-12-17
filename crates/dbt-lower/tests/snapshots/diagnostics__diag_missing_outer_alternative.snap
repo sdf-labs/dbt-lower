@@ -21,10 +21,10 @@ Error: dbt_lower::E201
 
 Advice: 
   ☞ uncovered alternative #3 in `pred_suffix`
-    ╭─[MiniSqlParser.g4:69:7]
- 68 │     | IS NOT? NULL
- 69 │     | NOT? BETWEEN add_expr AND add_expr
+    ╭─[MiniSqlParser.g4:85:7]
+ 84 │     | IS NOT? NULL
+ 85 │     | NOT? BETWEEN add_expr AND add_expr
     ·       ─────────────────┬────────────────
     ·                        ╰── missing in lowering
- 70 │     ;
+ 86 │     ;
     ╰────

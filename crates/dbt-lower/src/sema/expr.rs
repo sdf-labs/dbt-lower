@@ -162,6 +162,17 @@ impl<'a> ExprChecker<'a> {
                     &mut bindings,
                     self.diags,
                 );
+                for (name, _, bspan) in bindings {
+                    let diag = self.diags.error(
+                        "dbt_lower::E139",
+                        bspan,
+                        format!("pattern binding `{name}` is not allowed inside `matches!`"),
+                        "variable binding in `matches!`",
+                    );
+                    diag.with_help(
+                        "use `_` to match any value, or check spelling if you meant a token constant or ASDL constructor",
+                    );
+                }
                 plain(
                     Ty::Builtin(BuiltinTy::Bool),
                     TypedExprKind::Matches {
@@ -218,7 +229,7 @@ impl<'a> ExprChecker<'a> {
             return self.check_unit_ctor(name, target, span);
         } else if targets.len() > 1 {
             let types: Vec<&str> = targets.iter().map(|t| t.type_name.as_str()).collect();
-            self.diags.error(
+            let diag = self.diags.error(
                 "dbt_lower::E122",
                 span,
                 format!(
@@ -227,17 +238,36 @@ impl<'a> ExprChecker<'a> {
                 ),
                 "ambiguous constructor",
             );
+            diag.with_help("add a type annotation (e.g. `let x: <type> = ...`) to disambiguate");
             return error_expr(span);
+        } else if let Some(exp_ty) = expected_asdl {
+            let all = self.schemas.asdl.all_ctors(name);
+            if !all.is_empty() {
+                let actual: Vec<&str> = all.iter().map(|t| t.type_name.as_str()).collect();
+                self.diags.error(
+                    "dbt_lower::E140",
+                    span,
+                    format!(
+                        "type mismatch: constructor `{name}` belongs to ASDL type `{}`, expected `{exp_ty}`",
+                        actual.join("` / `")
+                    ),
+                    format!("expected `{exp_ty}`"),
+                );
+                return error_expr(span);
+            }
         }
 
-        if matches!(expected, Some(Ty::Token | Ty::TokenSet(_)))
-            && let Some(tok_id) = self.schemas.grammar.token_id(name)
-        {
-            return plain(
-                Ty::TokenSet(vec![tok_id]),
-                TypedExprKind::TokenLit(tok_id),
+        if self.schemas.grammar.token_id(name).is_some() {
+            let diag = self.diags.error(
+                "dbt_lower::E123",
                 span,
+                format!("token constant `{name}` cannot be used as a runtime token value"),
+                "token constant is not a `&CommonToken` value",
             );
+            diag.with_help(format!(
+                "use `matches!(tok, {name})` or `tok == {name}` to test a token"
+            ));
+            return error_expr(span);
         }
 
         self.diags.error(
@@ -286,10 +316,47 @@ impl<'a> ExprChecker<'a> {
     ) -> TypedExpr {
         let ctor_name = st.ctor.as_str();
         let expected_asdl = expected.and_then(unwrap_asdl_type_name);
-        let targets = self.schemas.asdl.resolve_ctor(ctor_name, expected_asdl);
+        let mut targets = self.schemas.asdl.resolve_ctor(ctor_name, expected_asdl);
+
+        if targets.len() > 1 {
+            let written: HashSet<&str> = st.fields.iter().map(|f| f.name.as_str()).collect();
+            let compat: Vec<CtorTarget> = targets
+                .iter()
+                .filter(|t| {
+                    let cand_fields: HashSet<String> = self
+                        .schemas
+                        .asdl
+                        .fields_of(t)
+                        .into_iter()
+                        .filter_map(|f| f.name)
+                        .collect();
+                    written.iter().all(|w| cand_fields.contains(*w))
+                })
+                .cloned()
+                .collect();
+            if !compat.is_empty() {
+                targets = compat;
+            }
+        }
 
         let target = match targets.len() {
             0 => {
+                if let Some(exp_ty) = expected_asdl {
+                    let all = self.schemas.asdl.all_ctors(ctor_name);
+                    if !all.is_empty() {
+                        let actual: Vec<&str> = all.iter().map(|t| t.type_name.as_str()).collect();
+                        self.diags.error(
+                            "dbt_lower::E140",
+                            st.span,
+                            format!(
+                                "type mismatch: constructor `{ctor_name}` belongs to ASDL type `{}`, expected `{exp_ty}`",
+                                actual.join("` / `")
+                            ),
+                            format!("expected `{exp_ty}`"),
+                        );
+                        return error_expr(st.span);
+                    }
+                }
                 self.diags.error(
                     "dbt_lower::E125",
                     st.span,
@@ -301,7 +368,7 @@ impl<'a> ExprChecker<'a> {
             1 => targets.into_iter().next().expect("len 1"),
             _ => {
                 let types: Vec<&str> = targets.iter().map(|t| t.type_name.as_str()).collect();
-                self.diags.error(
+                let diag = self.diags.error(
                     "dbt_lower::E122",
                     st.span,
                     format!(
@@ -309,6 +376,9 @@ impl<'a> ExprChecker<'a> {
                         types.join("`, `")
                     ),
                     "ambiguous constructor",
+                );
+                diag.with_help(
+                    "add a type annotation (e.g. `let x: <type> = ...`) to disambiguate",
                 );
                 return error_expr(st.span);
             }
@@ -420,17 +490,43 @@ impl<'a> ExprChecker<'a> {
             );
         }
 
-        let mut typed = Vec::with_capacity(list.elems.len());
-        let first = self.check_expr(&list.elems[0], exp_elem);
-        let elem_ty = exp_elem
-            .cloned()
-            .unwrap_or_else(|| first.coerced_ty.clone());
-        typed.push(first);
-        for e in &list.elems[1..] {
-            typed.push(self.check_expr(e, Some(&elem_ty)));
+        if let Some(et) = exp_elem {
+            let typed: Vec<TypedExpr> = list
+                .elems
+                .iter()
+                .map(|e| self.check_expr(e, Some(et)))
+                .collect();
+            return plain(
+                Ty::List(Box::new(et.clone())),
+                TypedExprKind::ListLit(typed),
+                list.span,
+            );
         }
+
+        let mut typed = Vec::with_capacity(list.elems.len());
+        let mut elem_ty: Option<Ty> = None;
+        for e in &list.elems {
+            let te = self.check_expr(e, None);
+            if let Some(cur) = &elem_ty {
+                if let Some(joined) = self.join_types(cur, &te.coerced_ty) {
+                    elem_ty = Some(joined);
+                    typed.push(te);
+                } else {
+                    let coerced = self.coerce(te, cur);
+                    typed.push(coerced);
+                }
+            } else {
+                elem_ty = Some(te.coerced_ty.clone());
+                typed.push(te);
+            }
+        }
+        let final_elem = elem_ty.unwrap_or(Ty::Never);
+        let typed: Vec<TypedExpr> = typed
+            .into_iter()
+            .map(|te| self.retro_coerce(te, &final_elem))
+            .collect();
         plain(
-            Ty::List(Box::new(elem_ty)),
+            Ty::List(Box::new(final_elem)),
             TypedExprKind::ListLit(typed),
             list.span,
         )
@@ -618,7 +714,13 @@ impl<'a> ExprChecker<'a> {
             );
             return error_expr(call.span);
         }
-        let init = self.check_expr(&call.args[0], expected);
+        let mut init = self.check_expr(&call.args[0], expected);
+        if expected.is_none()
+            && let Ty::CstRule(rule_idx) = init.coerced_ty
+            && let Some(target_ty) = self.find_unique_implicit_target(rule_idx)
+        {
+            init = self.coerce(init, &target_ty);
+        }
         let iter = self.check_expr(&call.args[1], None);
         let elem_ty = match &iter.coerced_ty {
             Ty::List(e) => (**e).clone(),
@@ -1164,12 +1266,23 @@ impl<'a> ExprChecker<'a> {
                     }
                     _ => None,
                 };
-                let left = self.check_expr(&bin.left, exp_list);
-                let list_ty = match exp_list {
-                    Some(t) => t.clone(),
-                    None => left.coerced_ty.clone(),
+                let (left, right, list_ty) = if let Some(et) = exp_list {
+                    let left = self.check_expr(&bin.left, Some(et));
+                    let right = self.check_expr(&bin.right, Some(et));
+                    (left, right, et.clone())
+                } else {
+                    let left = self.check_expr(&bin.left, None);
+                    let right = self.check_expr(&bin.right, None);
+                    if let Some(joined) = self.join_types(&left.coerced_ty, &right.coerced_ty) {
+                        let left = self.retro_coerce(left, &joined);
+                        let right = self.retro_coerce(right, &joined);
+                        (left, right, joined)
+                    } else {
+                        let ty = left.coerced_ty.clone();
+                        let right = self.coerce(right, &ty);
+                        (left, right, ty)
+                    }
                 };
-                let right = self.check_expr(&bin.right, Some(&list_ty));
                 if !matches!(list_ty, Ty::List(_) | Ty::Error) {
                     self.diags.error(
                         "dbt_lower::E137",
@@ -1207,8 +1320,98 @@ impl<'a> ExprChecker<'a> {
                 )
             }
             BinOp::Eq | BinOp::NotEq => {
+                let negated = matches!(bin.op, BinOp::NotEq);
+                let left_tok = self.bare_token_const(&bin.left);
+                let right_tok = self.bare_token_const(&bin.right);
+                match (left_tok, right_tok) {
+                    (Some(a), Some(b)) => {
+                        return plain(
+                            Ty::Builtin(BuiltinTy::Bool),
+                            TypedExprKind::BoolLit(if negated { a != b } else { a == b }),
+                            bin.span,
+                        );
+                    }
+                    (None, Some(token_id)) => {
+                        let tok = self.check_expr(&bin.left, None);
+                        if !matches!(tok.coerced_ty, Ty::Token | Ty::TokenSet(_) | Ty::Error) {
+                            self.diags.error(
+                                "dbt_lower::E140",
+                                bin.left.span_of(),
+                                format!(
+                                    "cannot compare `{}` with token constant `{}`",
+                                    tok.coerced_ty.display(&self.schemas.grammar),
+                                    self.schemas.grammar.token_label(token_id)
+                                ),
+                                "expected `token`",
+                            );
+                            return error_expr(bin.span);
+                        }
+                        return plain(
+                            Ty::Builtin(BuiltinTy::Bool),
+                            TypedExprKind::TokenTypeEq {
+                                tok: Box::new(tok),
+                                token_id,
+                                negated,
+                            },
+                            bin.span,
+                        );
+                    }
+                    (Some(token_id), None) => {
+                        let tok = self.check_expr(&bin.right, None);
+                        if !matches!(tok.coerced_ty, Ty::Token | Ty::TokenSet(_) | Ty::Error) {
+                            self.diags.error(
+                                "dbt_lower::E140",
+                                bin.right.span_of(),
+                                format!(
+                                    "cannot compare token constant `{}` with `{}`",
+                                    self.schemas.grammar.token_label(token_id),
+                                    tok.coerced_ty.display(&self.schemas.grammar)
+                                ),
+                                "expected `token`",
+                            );
+                            return error_expr(bin.span);
+                        }
+                        return plain(
+                            Ty::Builtin(BuiltinTy::Bool),
+                            TypedExprKind::TokenTypeEq {
+                                tok: Box::new(tok),
+                                token_id,
+                                negated,
+                            },
+                            bin.span,
+                        );
+                    }
+                    (None, None) => {}
+                }
+
                 let left = self.check_expr(&bin.left, None);
-                let right = self.check_expr(&bin.right, Some(&left.coerced_ty));
+                let right = self.check_expr(&bin.right, None);
+                for side in [&left, &right] {
+                    if let Ty::CstRule(rule_idx) = side.coerced_ty {
+                        let diag = self.diags.error(
+                            "dbt_lower::E142",
+                            side.span,
+                            format!(
+                                "raw CST node `@{}` cannot be compared with `==`/`!=`",
+                                self.schemas.grammar.rule(rule_idx).name
+                            ),
+                            "CST nodes do not support equality",
+                        );
+                        diag.with_help("lower the CST node first or `match` on it");
+                        return error_expr(bin.span);
+                    }
+                }
+                let (left, right) =
+                    if let Some(joined) = self.join_types(&left.coerced_ty, &right.coerced_ty) {
+                        (
+                            self.retro_coerce(left, &joined),
+                            self.retro_coerce(right, &joined),
+                        )
+                    } else {
+                        let ty = left.coerced_ty.clone();
+                        let right = self.coerce(right, &ty);
+                        (left, right)
+                    };
                 plain(
                     Ty::Builtin(BuiltinTy::Bool),
                     TypedExprKind::Binary {
@@ -1243,9 +1446,12 @@ impl<'a> ExprChecker<'a> {
                 let mut b = Vec::new();
                 let tp = check_match_pat(pat, &scrut_ty, self.schemas, &mut b, self.diags);
                 if let Some(prev) = &pat_bindings {
-                    let prev_names: HashSet<&str> =
-                        prev.iter().map(|(n, _, _)| n.as_str()).collect();
-                    let cur_names: HashSet<&str> = b.iter().map(|(n, _, _)| n.as_str()).collect();
+                    let prev_map: HashMap<&str, &Ty> =
+                        prev.iter().map(|(n, ty, _)| (n.as_str(), ty)).collect();
+                    let cur_map: HashMap<&str, &Ty> =
+                        b.iter().map(|(n, ty, _)| (n.as_str(), ty)).collect();
+                    let prev_names: HashSet<&str> = prev_map.keys().copied().collect();
+                    let cur_names: HashSet<&str> = cur_map.keys().copied().collect();
                     if prev_names != cur_names {
                         self.diags.error(
                             "dbt_lower::E138",
@@ -1253,6 +1459,25 @@ impl<'a> ExprChecker<'a> {
                             "alternatives in an OR-pattern must bind the exact same variable names",
                             "mismatched bindings across `|`",
                         );
+                    } else {
+                        for (name, prev_ty) in &prev_map {
+                            let cur_ty = cur_map[name];
+                            if *prev_ty != cur_ty
+                                && !matches!(prev_ty, Ty::Error)
+                                && !matches!(cur_ty, Ty::Error)
+                            {
+                                self.diags.error(
+                                    "dbt_lower::E138",
+                                    arm.span,
+                                    format!(
+                                        "binding `{name}` has mismatched types across OR-pattern alternatives: `{}` vs `{}`",
+                                        prev_ty.display(&self.schemas.grammar),
+                                        cur_ty.display(&self.schemas.grammar)
+                                    ),
+                                    format!("incompatible types for `{name}` across `|`"),
+                                );
+                            }
+                        }
                     }
                 } else {
                     pat_bindings = Some(b);
@@ -1264,12 +1489,26 @@ impl<'a> ExprChecker<'a> {
             for (name, ty, _) in pat_bindings.unwrap_or_default() {
                 self.bind(name, ty);
             }
-            let body = self.check_expr(&arm.body, arm_ty.as_ref());
+            let body = self.check_expr(&arm.body, expected);
             self.pop_scope();
 
-            if arm_ty.is_none() && !matches!(body.coerced_ty, Ty::Never | Ty::Error) {
-                arm_ty = Some(body.coerced_ty.clone());
-            }
+            let body = if expected.is_none() {
+                if let Some(cur) = &arm_ty {
+                    if let Some(joined) = self.join_types(cur, &body.coerced_ty) {
+                        arm_ty = Some(joined);
+                        body
+                    } else {
+                        self.coerce(body, cur)
+                    }
+                } else {
+                    if !matches!(body.coerced_ty, Ty::Never | Ty::Error) {
+                        arm_ty = Some(body.coerced_ty.clone());
+                    }
+                    body
+                }
+            } else {
+                body
+            };
             typed_arms.push(TypedMatchArm {
                 patterns: typed_pats,
                 body,
@@ -1278,6 +1517,12 @@ impl<'a> ExprChecker<'a> {
         }
 
         let res_ty = arm_ty.unwrap_or(Ty::Never);
+        if expected.is_none() && !matches!(res_ty, Ty::Never | Ty::Error) {
+            for arm in &mut typed_arms {
+                let b = std::mem::replace(&mut arm.body, error_expr(arm.span));
+                arm.body = self.retro_coerce(b, &res_ty);
+            }
+        }
         plain(
             res_ty,
             TypedExprKind::Match {
@@ -1439,12 +1684,26 @@ impl<'a> ExprChecker<'a> {
             for slot in &aligned.slots {
                 self.bind(slot.name.clone(), slot.ty.clone());
             }
-            let body = self.check_expr(&arm.body, arm_ty.as_ref());
+            let body = self.check_expr(&arm.body, expected);
             self.pop_scope();
 
-            if arm_ty.is_none() && !matches!(body.coerced_ty, Ty::Never | Ty::Error) {
-                arm_ty = Some(body.coerced_ty.clone());
-            }
+            let body = if expected.is_none() {
+                if let Some(cur) = &arm_ty {
+                    if let Some(joined) = self.join_types(cur, &body.coerced_ty) {
+                        arm_ty = Some(joined);
+                        body
+                    } else {
+                        self.coerce(body, cur)
+                    }
+                } else {
+                    if !matches!(body.coerced_ty, Ty::Never | Ty::Error) {
+                        arm_ty = Some(body.coerced_ty.clone());
+                    }
+                    body
+                }
+            } else {
+                body
+            };
 
             typed_arms.push(TypedRuleArm {
                 alt_label: alt_label.map(str::to_owned),
@@ -1466,6 +1725,12 @@ impl<'a> ExprChecker<'a> {
         });
 
         let res_ty = arm_ty.unwrap_or(Ty::Never);
+        if expected.is_none() && !matches!(res_ty, Ty::Never | Ty::Error) {
+            for arm in &mut typed_arms {
+                let b = std::mem::replace(&mut arm.body, error_expr(arm.span));
+                arm.body = self.retro_coerce(b, &res_ty);
+            }
+        }
         plain(
             res_ty,
             TypedExprKind::CstMatch {
@@ -1498,16 +1763,23 @@ impl<'a> ExprChecker<'a> {
 
     fn check_if(&mut self, i: &crate::ast::owned::expr::If, expected: Option<&Ty>) -> TypedExpr {
         let cond = self.check_expr(&i.cond, Some(&Ty::Builtin(BuiltinTy::Bool)));
-        let then_branch = self.check_expr(&i.then_branch, expected);
-        let else_exp = expected.or_else(|| {
-            (!matches!(then_branch.coerced_ty, Ty::Never | Ty::Error))
-                .then_some(&then_branch.coerced_ty)
-        });
-        let else_branch = self.check_expr(&i.else_branch, else_exp);
-        let ty = if matches!(then_branch.coerced_ty, Ty::Never) {
-            else_branch.coerced_ty.clone()
+        let (then_branch, else_branch, ty) = if let Some(exp) = expected {
+            let then_branch = self.check_expr(&i.then_branch, Some(exp));
+            let else_branch = self.check_expr(&i.else_branch, Some(exp));
+            (then_branch, else_branch, exp.clone())
         } else {
-            then_branch.coerced_ty.clone()
+            let then_branch = self.check_expr(&i.then_branch, None);
+            let else_branch = self.check_expr(&i.else_branch, None);
+            if let Some(joined) = self.join_types(&then_branch.coerced_ty, &else_branch.coerced_ty)
+            {
+                let then_branch = self.retro_coerce(then_branch, &joined);
+                let else_branch = self.retro_coerce(else_branch, &joined);
+                (then_branch, else_branch, joined)
+            } else {
+                let target = then_branch.coerced_ty.clone();
+                let else_branch = self.coerce(else_branch, &target);
+                (then_branch, else_branch, target)
+            }
         };
         plain(
             ty,
@@ -1528,7 +1800,22 @@ impl<'a> ExprChecker<'a> {
         self.push_scope();
         let mut stmts = Vec::with_capacity(b.stmts.len());
         for s in &b.stmts {
-            let val = self.check_expr(&s.value, None);
+            let expected_ty =
+                s.ty.as_deref()
+                    .map(|tr| super::resolve_type_ref(tr, self.schemas, self.diags));
+            let val = self.check_expr(&s.value, expected_ty.as_ref());
+            if val.coerced_ty.contains_unbound_never() {
+                let diag = self.diags.error(
+                    "dbt_lower::E141",
+                    s.span,
+                    format!(
+                        "cannot infer concrete type for `let` binding (inferred `{}`)",
+                        val.coerced_ty.display(&self.schemas.grammar)
+                    ),
+                    "type annotation needed",
+                );
+                diag.with_help("add an explicit type annotation, e.g. `let x: T? = None;`");
+            }
             let mut bindings = Vec::new();
             let pat = check_closure_pat(
                 &s.pat,
@@ -1564,6 +1851,9 @@ impl<'a> ExprChecker<'a> {
         if expr.coerced_ty == *expected {
             return expr;
         }
+        if retype_never_in_expr(&mut expr, expected) {
+            return expr;
+        }
 
         if let Some((coercion, new_callees)) = self.find_coercion(&expr.coerced_ty, expected) {
             for r in new_callees {
@@ -1588,11 +1878,128 @@ impl<'a> ExprChecker<'a> {
         expr
     }
 
+    fn retro_coerce(&mut self, mut expr: TypedExpr, target: &Ty) -> TypedExpr {
+        if expr.coerced_ty == *target
+            || matches!(expr.coerced_ty, Ty::Error)
+            || matches!(target, Ty::Error)
+        {
+            return expr;
+        }
+        if matches!(expr.coerced_ty, Ty::Never) {
+            expr.coerced_ty = target.clone();
+            return expr;
+        }
+        if retype_never_in_expr(&mut expr, target) {
+            return expr;
+        }
+        if expr.coercion == Coercion::Identity {
+            return self.coerce(expr, target);
+        }
+        if let Some((coercion, new_callees)) = self.find_coercion(&expr.ty, target) {
+            for r in new_callees {
+                self.callees.insert(r);
+            }
+            expr.coercion = coercion;
+            expr.coerced_ty = target.clone();
+            return expr;
+        }
+        self.coerce(expr, target)
+    }
+
+    fn bare_token_const(&self, expr: &Expr) -> Option<i32> {
+        let Expr::Var(v) = expr else {
+            return None;
+        };
+        let name = v.name.as_str();
+        if self.lookup_var(name).is_some() {
+            return None;
+        }
+        self.schemas.grammar.token_id(name)
+    }
+
+    fn find_unique_implicit_target(&self, grammar_rule_index: usize) -> Option<Ty> {
+        let candidates = self.decls.rules_by_grammar.get(&grammar_rule_index)?;
+        let zero_arg: Vec<RuleId> = candidates
+            .iter()
+            .copied()
+            .filter(|id| self.decls.rule_sigs[id.0].params.is_empty())
+            .collect();
+        if zero_arg.len() == 1 {
+            return Some(self.decls.rule_sigs[zero_arg[0].0].ret_ty.clone());
+        }
+        let defaults: Vec<RuleId> = zero_arg
+            .into_iter()
+            .filter(|id| self.decls.rule_sigs[id.0].is_default)
+            .collect();
+        if defaults.len() == 1 {
+            return Some(self.decls.rule_sigs[defaults[0].0].ret_ty.clone());
+        }
+        None
+    }
+
+    fn join_types(&self, a: &Ty, b: &Ty) -> Option<Ty> {
+        if a == b {
+            return Some(a.clone());
+        }
+        if matches!(a, Ty::Error) || matches!(b, Ty::Error) {
+            return Some(Ty::Error);
+        }
+        if matches!(a, Ty::Never) {
+            return Some(b.clone());
+        }
+        if matches!(b, Ty::Never) {
+            return Some(a.clone());
+        }
+        match (a, b) {
+            (Ty::TokenSet(s1), Ty::TokenSet(s2)) => {
+                let mut merged = s1.clone();
+                merged.extend(s2.iter().copied());
+                merged.sort_unstable();
+                merged.dedup();
+                Some(Ty::TokenSet(merged))
+            }
+            (Ty::TokenSet(_), Ty::Token) | (Ty::Token, Ty::TokenSet(_)) => Some(Ty::Token),
+            (Ty::Builtin(ba), Ty::Builtin(bb)) if ba.is_integer() && bb.is_integer() => {
+                let wider = match (ba, bb) {
+                    (BuiltinTy::Long, _) | (_, BuiltinTy::Long) => BuiltinTy::Long,
+                    (BuiltinTy::Int, _) | (_, BuiltinTy::Int) => BuiltinTy::Int,
+                    _ => BuiltinTy::Byte,
+                };
+                Some(Ty::Builtin(wider))
+            }
+            (Ty::Option(ia), Ty::Option(ib)) => {
+                Some(Ty::Option(Box::new(self.join_types(ia, ib)?)))
+            }
+            (Ty::List(ia), Ty::List(ib)) => Some(Ty::List(Box::new(self.join_types(ia, ib)?))),
+            (Ty::Tuple(ea), Ty::Tuple(eb)) if ea.len() == eb.len() => {
+                let mut elems = Vec::with_capacity(ea.len());
+                for (xa, xb) in ea.iter().zip(eb.iter()) {
+                    elems.push(self.join_types(xa, xb)?);
+                }
+                Some(Ty::Tuple(elems))
+            }
+            _ => {
+                if self.find_coercion(a, b).is_some() {
+                    Some(b.clone())
+                } else if self.find_coercion(b, a).is_some() {
+                    Some(a.clone())
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
     fn find_coercion(&self, from: &Ty, to: &Ty) -> Option<(Coercion, Vec<RuleId>)> {
         if from == to || matches!(from, Ty::Never | Ty::Error) {
             return Some((Coercion::Identity, Vec::new()));
         }
         if matches!(from, Ty::TokenSet(_)) && matches!(to, Ty::Token) {
+            return Some((Coercion::WidenToken, Vec::new()));
+        }
+        if let (Ty::TokenSet(sub), Ty::TokenSet(sup)) = (from, to)
+            && sub.iter().all(|id| sup.contains(id))
+        {
             return Some((Coercion::WidenToken, Vec::new()));
         }
         if let (Ty::Builtin(a), Ty::Builtin(b)) = (from, to)
@@ -1614,6 +2021,18 @@ impl<'a> ExprChecker<'a> {
         if let (Ty::List(fa), Ty::List(tb)) = (from, to) {
             let (inner, callees) = self.find_coercion(fa, tb)?;
             return Some((Coercion::MapList(Box::new(inner)), callees));
+        }
+        if let (Ty::Tuple(fa), Ty::Tuple(tb)) = (from, to)
+            && fa.len() == tb.len()
+        {
+            let mut inner_coercions = Vec::with_capacity(fa.len());
+            let mut all_callees = Vec::new();
+            for (a, b) in fa.iter().zip(tb.iter()) {
+                let (c, callees) = self.find_coercion(a, b)?;
+                inner_coercions.push(c);
+                all_callees.extend(callees);
+            }
+            return Some((Coercion::MapTuple(inner_coercions), all_callees));
         }
         if let Ty::Option(tb) = to
             && !matches!(from, Ty::Option(_))
@@ -1696,6 +2115,212 @@ pub(crate) fn is_unsupported_expr(expr: &Expr) -> bool {
     }
 }
 
+fn is_never_refinement(from: &Ty, to: &Ty) -> bool {
+    if !from.contains_any_never() || matches!(to, Ty::Error) {
+        return false;
+    }
+    fn matches_with_never(from: &Ty, to: &Ty) -> bool {
+        if from == to || matches!(from, Ty::Never) {
+            return true;
+        }
+        match (from, to) {
+            (Ty::Option(a), Ty::Option(b)) | (Ty::List(a), Ty::List(b)) => matches_with_never(a, b),
+            (Ty::Tuple(a), Ty::Tuple(b)) if a.len() == b.len() => a
+                .iter()
+                .zip(b.iter())
+                .all(|(x, y)| matches_with_never(x, y)),
+            _ => false,
+        }
+    }
+    matches_with_never(from, to)
+}
+
+fn retype_never_in_expr(expr: &mut TypedExpr, target: &Ty) -> bool {
+    if !is_never_refinement(&expr.coerced_ty, target) {
+        return false;
+    }
+    expr.coerced_ty = target.clone();
+    if expr.coercion == Coercion::Identity {
+        expr.ty = target.clone();
+        match &mut expr.kind {
+            TypedExprKind::NoneLit => {}
+            TypedExprKind::ListLit(elems) => {
+                if let Ty::List(te) = target {
+                    for e in elems {
+                        retype_never_in_expr(e, te);
+                    }
+                }
+            }
+            TypedExprKind::TupleLit(elems) => {
+                if let Ty::Tuple(ts) = target
+                    && elems.len() == ts.len()
+                {
+                    for (e, t) in elems.iter_mut().zip(ts.iter()) {
+                        retype_never_in_expr(e, t);
+                    }
+                }
+            }
+            TypedExprKind::SomeWrap(inner) => {
+                if let Ty::Option(ti) = target {
+                    retype_never_in_expr(inner, ti);
+                }
+            }
+            TypedExprKind::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                retype_never_in_expr(then_branch, target);
+                retype_never_in_expr(else_branch, target);
+            }
+            TypedExprKind::Match { arms, .. } => {
+                for arm in arms {
+                    retype_never_in_expr(&mut arm.body, target);
+                }
+            }
+            TypedExprKind::CstMatch { arms, .. } => {
+                for arm in arms {
+                    retype_never_in_expr(&mut arm.body, target);
+                }
+            }
+            TypedExprKind::Block { tail, .. } => {
+                retype_never_in_expr(tail, target);
+            }
+            TypedExprKind::Binary {
+                op: BinOp::Concat,
+                left,
+                right,
+            } => {
+                retype_never_in_expr(left, target);
+                retype_never_in_expr(right, target);
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+/// Checks that no unconstrained container-`Never` type (`!?`, `!*`, etc.) survived into `expr`.
+pub(crate) fn check_no_unbound_never(
+    expr: &TypedExpr,
+    grammar: &crate::schemas::GrammarSchema,
+    diags: &mut DiagCollector,
+) {
+    if expr.coerced_ty.contains_unbound_never() {
+        let diag = diags.error(
+            "dbt_lower::E141",
+            expr.span,
+            format!(
+                "cannot infer concrete type for expression (inferred `{}`)",
+                expr.coerced_ty.display(grammar)
+            ),
+            "type annotation needed",
+        );
+        diag.with_help("add a type annotation or bind this expression in a typed context");
+        return;
+    }
+    match &expr.kind {
+        TypedExprKind::StructLit { fields, .. } => {
+            for (_, v) in fields {
+                check_no_unbound_never(v, grammar, diags);
+            }
+        }
+        TypedExprKind::ListLit(elems) | TypedExprKind::TupleLit(elems) => {
+            for e in elems {
+                check_no_unbound_never(e, grammar, diags);
+            }
+        }
+        TypedExprKind::SomeWrap(inner)
+        | TypedExprKind::SpanOf { target: inner, .. }
+        | TypedExprKind::TokenTypeEq { tok: inner, .. }
+        | TypedExprKind::Matches {
+            scrutinee: inner, ..
+        }
+        | TypedExprKind::Unary { operand: inner, .. } => {
+            check_no_unbound_never(inner, grammar, diags);
+        }
+        TypedExprKind::MethodCall { receiver, args, .. } => {
+            check_no_unbound_never(receiver, grammar, diags);
+            for a in args {
+                check_no_unbound_never(a, grammar, diags);
+            }
+        }
+        TypedExprKind::Unsupported { args } => {
+            for a in args {
+                check_no_unbound_never(a, grammar, diags);
+            }
+        }
+        TypedExprKind::Zip(a, b)
+        | TypedExprKind::Binary {
+            left: a, right: b, ..
+        } => {
+            check_no_unbound_never(a, grammar, diags);
+            check_no_unbound_never(b, grammar, diags);
+        }
+        TypedExprKind::FoldLeft {
+            init, iter, body, ..
+        } => {
+            check_no_unbound_never(init, grammar, diags);
+            check_no_unbound_never(iter, grammar, diags);
+            check_no_unbound_never(body, grammar, diags);
+        }
+        TypedExprKind::MapList { iter, body, .. } => {
+            check_no_unbound_never(iter, grammar, diags);
+            check_no_unbound_never(body, grammar, diags);
+        }
+        TypedExprKind::ExternCall { args, .. } => {
+            for a in args {
+                check_no_unbound_never(a, grammar, diags);
+            }
+        }
+        TypedExprKind::LowerCall { target, args, .. } => {
+            check_no_unbound_never(target, grammar, diags);
+            for a in args {
+                check_no_unbound_never(a, grammar, diags);
+            }
+        }
+        TypedExprKind::Match { scrutinee, arms } => {
+            check_no_unbound_never(scrutinee, grammar, diags);
+            for arm in arms {
+                check_no_unbound_never(&arm.body, grammar, diags);
+            }
+        }
+        TypedExprKind::CstMatch {
+            scrutinee, arms, ..
+        } => {
+            check_no_unbound_never(scrutinee, grammar, diags);
+            for arm in arms {
+                check_no_unbound_never(&arm.body, grammar, diags);
+            }
+        }
+        TypedExprKind::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            check_no_unbound_never(cond, grammar, diags);
+            check_no_unbound_never(then_branch, grammar, diags);
+            check_no_unbound_never(else_branch, grammar, diags);
+        }
+        TypedExprKind::Block { stmts, tail } => {
+            for (_, v) in stmts {
+                // `let` statements already emitted `E141` if `v.coerced_ty.contains_unbound_never()`.
+                if !v.coerced_ty.contains_unbound_never() {
+                    check_no_unbound_never(v, grammar, diags);
+                }
+            }
+            check_no_unbound_never(tail, grammar, diags);
+        }
+        TypedExprKind::Var(_)
+        | TypedExprKind::NoneLit
+        | TypedExprKind::UnitCtor { .. }
+        | TypedExprKind::StrLit(_)
+        | TypedExprKind::IntLit(_)
+        | TypedExprKind::BoolLit(_)
+        | TypedExprKind::CurrentSpan
+        | TypedExprKind::Error => {}
+    }
+}
 fn record_raw_cst_leaves(ty: &Ty, out: &mut HashSet<usize>) {
     match ty {
         Ty::CstRule(idx) => {

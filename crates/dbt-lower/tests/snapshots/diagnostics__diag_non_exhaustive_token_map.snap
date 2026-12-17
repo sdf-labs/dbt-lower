@@ -20,14 +20,14 @@ Error: dbt_lower::E203
 
 Advice: 
   ☞ grammar rule `comp_op` defined here
-    ╭─[MiniSqlParser.g4:72:1]
- 71 │     
- 72 │ ╭─▶ comp_op
- 73 │ │       : EQ
- 74 │ │       | NE
- 75 │ │       | LT
- 76 │ │       | GT
- 77 │ ├─▶     ;
+    ╭─[MiniSqlParser.g4:88:1]
+ 87 │     
+ 88 │ ╭─▶ comp_op
+ 89 │ │       : EQ
+ 90 │ │       | NE
+ 91 │ │       | LT
+ 92 │ │       | GT
+ 93 │ ├─▶     ;
     · ╰──── expected tokens
- 78 │     
+ 94 │     
     ╰────

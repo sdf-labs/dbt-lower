@@ -376,18 +376,20 @@ impl AsdlSchema {
         fields
     }
 
-    /// Looks up all targets matching `ctor_name`, optionally narrowed to `expected_type`.
+    /// Returns all ASDL targets matching `ctor_name`, without filtering by expected type.
+    #[must_use]
+    pub fn all_ctors(&self, ctor_name: &str) -> &[CtorTarget] {
+        self.ctors_by_name.get(ctor_name).map_or(&[], Vec::as_slice)
+    }
+
+    /// Looks up targets matching `ctor_name`, narrowed strictly to `expected_type` when provided.
     #[must_use]
     pub fn resolve_ctor(&self, ctor_name: &str, expected_type: Option<&str>) -> Vec<CtorTarget> {
         let Some(all) = self.ctors_by_name.get(ctor_name) else {
             return Vec::new();
         };
         if let Some(ty) = expected_type {
-            let filtered: Vec<CtorTarget> =
-                all.iter().filter(|t| t.type_name == ty).cloned().collect();
-            if !filtered.is_empty() {
-                return filtered;
-            }
+            return all.iter().filter(|t| t.type_name == ty).cloned().collect();
         }
         all.clone()
     }

@@ -13,6 +13,7 @@ stmt
     | create_table_stmt
     | drop_stmt
     | grant_stmt
+    | alter_stmt
     ;
 
 query_stmt
@@ -57,6 +58,21 @@ if_exists
 
 grant_stmt
     : GRANT ~(SEMI | EOF)+
+    ;
+
+object_name
+    : id_ (DOT id_)*
+    ;
+
+group_by_clause
+    : GROUP BY ALL
+    | GROUP BY expr (COMMA expr)*
+    ;
+
+alter_stmt
+    : ALTER TABLE object_name RENAME id_ group_by_clause?
+    | ALTER VIEW object_name
+    | ALTER SCHEMA id_
     ;
 
 expr

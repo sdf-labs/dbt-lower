@@ -90,7 +90,7 @@ module Lowering
 
   named_arg = (identifier name, expr value, span span)
 
-  let_stmt = (closure_param pat, expr value, span span)
+  let_stmt = (closure_param pat, type_ref? ty, expr value, span span)
 
   closure_param = ParamIdent(identifier name)
                 | ParamWildcard

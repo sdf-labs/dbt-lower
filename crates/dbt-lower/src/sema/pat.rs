@@ -279,6 +279,15 @@ fn resolve_pat_ident(
         return TypedPat::Error;
     }
 
+    if bindings.iter().any(|(n, _, _)| n == name) {
+        diags.error(
+            "dbt_lower::E120",
+            span,
+            format!("identifier `{name}` is bound more than once in the same pattern"),
+            "duplicate binding in pattern",
+        );
+        return TypedPat::Error;
+    }
     bindings.push((name.to_owned(), scrutinee_ty.clone(), span));
     TypedPat::Bind {
         name: name.to_owned(),
@@ -409,6 +418,15 @@ pub(crate) fn check_closure_pat(
         ClosureParam::ParamWildcard(_) => TypedClosurePat::Wildcard,
         ClosureParam::ParamIdent(id) => {
             let name = id.name.as_str().to_owned();
+            if bindings.iter().any(|(n, _, _)| n == &name) {
+                diags.error(
+                    "dbt_lower::E120",
+                    id.span,
+                    format!("identifier `{name}` is bound more than once in the same pattern"),
+                    "duplicate binding in pattern",
+                );
+                return TypedClosurePat::Wildcard;
+            }
             bindings.push((name.clone(), ty.clone(), id.span));
             TypedClosurePat::Ident(name, ty.clone())
         }

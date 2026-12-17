@@ -314,4 +314,30 @@ mod tests {
         let grant_err = parse_and_lower_sexpr("GRANT SELECT ON t").expect_err("grant unsupported");
         assert_eq!(grant_err.message, "grant_stmt");
     }
+
+    #[test]
+    fn lowers_alter_rename_with_unit_compound_sum_plain_non_copy_product_and_prefix_rest() {
+        let with_all =
+            parse_and_lower_sexpr("ALTER TABLE db.sch.old_tbl RENAME new_tbl GROUP BY ALL")
+                .expect("lower alter table with GROUP BY ALL");
+        assert_eq!(
+            with_all,
+            "(File (statements [(RenameOp (op (RenameOp (target (ObjectName (path [\"db\" \"sch\" \"old_tbl\"]))) (new_name \"new_tbl\") (gb GroupByAll) (is_group_all true))))]))"
+        );
+
+        let with_exprs = parse_and_lower_sexpr("ALTER TABLE tbl RENAME tbl2 GROUP BY a, 1")
+            .expect("lower alter table with GROUP BY exprs");
+        assert_eq!(
+            with_exprs,
+            "(File (statements [(RenameOp (op (RenameOp (target (ObjectName (path [\"tbl\"]))) (new_name \"tbl2\") (gb (GroupByExprs (exprs [(Ident (name \"a\")) (IntLit (value 1))]))))))]))"
+        );
+
+        let view_err = parse_and_lower_sexpr("ALTER VIEW db.v")
+            .expect_err("ALTER VIEW falls into ALTER .. unsupported arm");
+        assert_eq!(view_err.message, "other ALTER statements");
+
+        let schema_err = parse_and_lower_sexpr("ALTER SCHEMA s")
+            .expect_err("ALTER SCHEMA falls into ALTER .. unsupported arm");
+        assert_eq!(schema_err.message, "other ALTER statements");
+    }
 }

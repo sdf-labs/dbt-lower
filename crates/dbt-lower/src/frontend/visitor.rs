@@ -465,7 +465,10 @@ impl<'s> AstBuilder<'s> {
 
     fn build_ebnf_elem(&mut self, ctx: &Ebnf_elemContext<'_, '_>) -> EbnfElem {
         let span = self.span_of(ctx);
-        let binding = ctx.binding.map(|b| self.ident_of(b));
+        let binding = ctx
+            .binding
+            .map(|b| self.ident_of(b))
+            .or_else(|| ctx.discard.map(|_| Identifier::from("_")));
         let bind_kind = ctx.op.map(|tok| match tok.get_token_type() {
             loweringlexer::EQ => BindKind::Single,
             loweringlexer::PLUS_EQ => BindKind::List,
@@ -992,6 +995,7 @@ impl<'s> AstBuilder<'s> {
             .into_iter()
             .map(|ls| LetStmt {
                 pat: Box::new(self.build_closure_param(ls.pat.expect("let pat"))),
+                ty: ls.ty.map(|t| Box::new(self.build_type_ref(t))),
                 value: Box::new(self.build_expr(ls.value.expect("let value"))),
                 span: self.span_of(ls),
             })

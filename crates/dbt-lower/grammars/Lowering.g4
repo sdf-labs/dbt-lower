@@ -93,7 +93,7 @@ ebnf_seq
     ;
 
 ebnf_elem
-    : (binding=ident op=(EQ | PLUS_EQ | AT))? atom=ebnf_atom quant=(QUEST | STAR | PLUS)?
+    : ((binding=ident | discard=UNDERSCORE) op=(EQ | PLUS_EQ | AT))? atom=ebnf_atom quant=(QUEST | STAR | PLUS)?
     ;
 
 ebnf_atom
@@ -231,7 +231,7 @@ block_body
     ;
 
 let_stmt
-    : LET pat=closure_param EQ value=expr SEMI
+    : LET pat=closure_param (COLON ty=type_ref)? EQ value=expr SEMI
     ;
 
 arg_list

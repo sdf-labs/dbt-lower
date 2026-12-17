@@ -117,6 +117,27 @@ impl Ty {
             Self::Error => "<error>".to_owned(),
         }
     }
+
+    /// Returns `true` when `Ty::Never` appears anywhere inside this type.
+    #[must_use]
+    pub fn contains_any_never(&self) -> bool {
+        match self {
+            Self::Never => true,
+            Self::Option(inner) | Self::List(inner) => inner.contains_any_never(),
+            Self::Tuple(elems) => elems.iter().any(Self::contains_any_never),
+            _ => false,
+        }
+    }
+
+    /// Returns `true` when `Ty::Never` appears inside a container (`Option`, `List`, or `Tuple`).
+    #[must_use]
+    pub fn contains_unbound_never(&self) -> bool {
+        match self {
+            Self::Option(inner) | Self::List(inner) => inner.contains_any_never(),
+            Self::Tuple(elems) => elems.iter().any(Self::contains_any_never),
+            _ => false,
+        }
+    }
 }
 
 impl fmt::Display for BuiltinTy {
@@ -139,6 +160,8 @@ pub enum Coercion {
     MapOption(Box<Coercion>),
     /// Lifts an inner coercion across `List<A> -> List<B>`.
     MapList(Box<Coercion>),
+    /// Lifts element coercions across a tuple `(A1, A2, ...) -> (B1, B2, ...)`.
+    MapTuple(Vec<Coercion>),
     /// Wraps a non-optional value into `Some(...)` after applying an inner coercion.
     WrapSome(Box<Coercion>),
     /// Widens a finite [`Ty::TokenSet`] to [`Ty::Token`].
@@ -381,8 +404,15 @@ pub enum TypedExprKind {
         /// Auto-filled default fields (for example `span` on attribute-only compound sum).
         defaults: Vec<(String, DefaultFieldValue)>,
     },
-    /// Token constant literal.
-    TokenLit(i32),
+    /// Token-ID comparison (`tok == TOK` or `tok != TOK`).
+    TokenTypeEq {
+        /// Token expression (`&'p CommonToken<'i>`).
+        tok: Box<TypedExpr>,
+        /// Grammar token type constant ID to compare against.
+        token_id: i32,
+        /// `true` for `!=`, `false` for `==`.
+        negated: bool,
+    },
     /// String literal.
     StrLit(String),
     /// Integer literal.

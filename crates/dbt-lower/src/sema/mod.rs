@@ -772,6 +772,19 @@ fn check_rule_body(
             check_token_map_body(tm, g4_rule, &pr.ret_ty, schemas, &mut checker)
         }
     };
+    match &kind {
+        TypedRuleKind::Arms { arms } => {
+            for arm in arms {
+                expr::check_no_unbound_never(&arm.body, &schemas.grammar, checker.diags);
+            }
+        }
+        TypedRuleKind::TokenMap { arms } => {
+            for arm in arms {
+                expr::check_no_unbound_never(&arm.body, &schemas.grammar, checker.diags);
+            }
+        }
+        TypedRuleKind::Unwrap { .. } | TypedRuleKind::Extern { .. } => {}
+    }
 
     TypedRule {
         id: pr.id,

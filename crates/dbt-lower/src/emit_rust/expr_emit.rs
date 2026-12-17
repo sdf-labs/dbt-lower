@@ -69,7 +69,7 @@ pub(crate) fn rust_ty(ty: &Ty, schemas: &SchemaEnv) -> String {
             }
         }
         Ty::Unit => "()".to_owned(),
-        Ty::Never => "!".to_owned(),
+        Ty::Never => "()".to_owned(),
         Ty::Error => "()".to_owned(),
     }
 }
@@ -766,6 +766,30 @@ impl<'a> RustEmitter<'a> {
                     "{{ let mut {vec_var} = {init_vec}; for {item_var} in {val} {{ {vec_var}.push({mapped}); }} {vec_var} }}"
                 )
             }
+            Coercion::MapTuple(cs) => {
+                let elem_targets: Vec<&Ty> = match target_ty {
+                    Ty::Tuple(ts) => ts.iter().collect(),
+                    _ => vec![target_ty; cs.len()],
+                };
+                let vars: Vec<String> = (0..cs.len()).map(|_| self.fresh("tup")).collect();
+                let mapped: Vec<String> = cs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| {
+                        let t = elem_targets.get(i).copied().unwrap_or(target_ty);
+                        self.apply_coercion(c, &vars[i], t)
+                    })
+                    .collect();
+                if vars.len() == 1 {
+                    format!("{{ let ({},) = {val}; ({},) }}", vars[0], mapped[0])
+                } else {
+                    format!(
+                        "{{ let ({}) = {val}; ({}) }}",
+                        vars.join(", "),
+                        mapped.join(", ")
+                    )
+                }
+            }
             Coercion::WrapSome(inner) => {
                 let inner_target = match target_ty {
                     Ty::Option(t) => t.as_ref(),
@@ -777,15 +801,33 @@ impl<'a> RustEmitter<'a> {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn emit_expr_raw(&mut self, expr: &TypedExpr) -> String {
         match &expr.kind {
             TypedExprKind::Var(name) => escape_ident(name),
-            TypedExprKind::NoneLit => "None".to_owned(),
+            TypedExprKind::NoneLit => {
+                if let Ty::Option(inner) = &expr.ty
+                    && !inner.contains_any_never()
+                {
+                    format!("None::<{}>", rust_ty(inner, self.schemas))
+                } else {
+                    "None".to_owned()
+                }
+            }
             TypedExprKind::UnitCtor { target, defaults } => {
                 self.emit_asdl_ctor(target, &[], defaults)
             }
-            TypedExprKind::TokenLit(id) => {
-                format!("__parser::{}", self.schemas.grammar.token_const(*id))
+            TypedExprKind::TokenTypeEq {
+                tok,
+                token_id,
+                negated,
+            } => {
+                let tok_expr = self.emit_expr(tok);
+                let const_name = self.schemas.grammar.token_const(*token_id);
+                let op = if *negated { "!=" } else { "==" };
+                format!(
+                    "(dbt_antlr_runtime::token::Token::get_token_type({tok_expr}) {op} __parser::{const_name})"
+                )
             }
             TypedExprKind::StrLit(s) => format!("{s:?}"),
             TypedExprKind::IntLit(n) => {
@@ -804,14 +846,22 @@ impl<'a> RustEmitter<'a> {
                 defaults,
             } => self.emit_asdl_ctor(target, fields, defaults),
             TypedExprKind::ListLit(elems) => {
-                let is_cst = matches!(&expr.ty, Ty::List(inner) if ty_needs_parse_lifetime(inner));
+                let elem_ty = match &expr.ty {
+                    Ty::List(inner) => Some(inner.as_ref()),
+                    _ => None,
+                };
+                let is_cst = elem_ty.is_some_and(ty_needs_parse_lifetime);
+                let typed_suffix = elem_ty
+                    .filter(|t| !t.contains_any_never())
+                    .map(|t| format!("::<{}>", rust_ty(t, self.schemas)))
+                    .unwrap_or_default();
                 let init = if is_cst {
-                    "std::vec::Vec::new()"
+                    format!("std::vec::Vec{typed_suffix}::new()")
                 } else {
-                    "bumpalo::collections::Vec::new_in(ctx.bump())"
+                    format!("bumpalo::collections::Vec{typed_suffix}::new_in(ctx.bump())")
                 };
                 if elems.is_empty() {
-                    return init.to_owned();
+                    return init;
                 }
                 let vec_var = self.fresh("list");
                 let mut out = format!("{{ let mut {vec_var} = {init}; ");
@@ -915,7 +965,7 @@ impl<'a> RustEmitter<'a> {
                     &format!("break '{lbl} true;"),
                     &mut check,
                 );
-                format!("'{lbl}: {{ let {sv} = {scrut_s}; {check} false }}")
+                format!("'{lbl}: {{ let {sv} = &({scrut_s}); {check} false }}")
             }
             TypedExprKind::Binary { op, left, right } => self.emit_binary(*op, left, right),
             TypedExprKind::Unary { op, operand } => match op {
@@ -1044,12 +1094,18 @@ impl<'a> RustEmitter<'a> {
             InfoKind::CompoundSum => {
                 let idx = target.ctor_index.expect("compound sum ctor index");
                 let ctor_rust = camel(&info.constructors[idx].name);
-                let mod_name = uncamel(&info.rust);
-                let inits = self.emit_field_inits(fields, defaults);
-                format!(
-                    "&*ctx.bump().alloc(__asdl::{}::{ctor_rust}(ctx.bump().alloc(__asdl::{mod_name}::{ctor_rust} {{ {inits} }})))",
-                    info.rust
-                )
+                let is_unit_variant =
+                    info.attributes.is_empty() && info.constructors[idx].fields.is_empty();
+                if is_unit_variant {
+                    format!("&*ctx.bump().alloc(__asdl::{}::{ctor_rust})", info.rust)
+                } else {
+                    let mod_name = uncamel(&info.rust);
+                    let inits = self.emit_field_inits(fields, defaults);
+                    format!(
+                        "&*ctx.bump().alloc(__asdl::{}::{ctor_rust}(ctx.bump().alloc(__asdl::{mod_name}::{ctor_rust} {{ {inits} }})))",
+                        info.rust
+                    )
+                }
             }
         }
     }
@@ -1160,17 +1216,73 @@ impl<'a> RustEmitter<'a> {
     }
 
     fn emit_value_match(&mut self, scrutinee: &TypedExpr, arms: &[TypedMatchArm]) -> String {
-        let sv = self.fresh("scrut");
         let lbl = self.fresh("match");
-        let scrut_s = self.emit_expr(scrutinee);
-        let mut out = format!("'{lbl}: {{\n        let {sv} = {scrut_s};\n");
-        for arm in arms {
-            let body = self.emit_expr(&arm.body);
-            let break_stmt = format!("break '{lbl} ({body});");
-            for pat in &arm.patterns {
-                self.emit_pat_branch(&sv, &scrutinee.coerced_ty, pat, &break_stmt, &mut out);
+        let mut out = format!("'{lbl}: {{\n");
+
+        if scrutinee.coercion == Coercion::Identity
+            && let TypedExprKind::TupleLit(elems) = &scrutinee.kind
+            && !elems.is_empty()
+        {
+            let elem_tys: Vec<Ty> = elems.iter().map(|e| e.coerced_ty.clone()).collect();
+            let svs: Vec<String> = elems
+                .iter()
+                .map(|e| {
+                    let sv = self.fresh("scrut");
+                    let es = self.emit_expr(e);
+                    writeln!(out, "        let {sv} = &({es});").unwrap();
+                    sv
+                })
+                .collect();
+            for arm in arms {
+                let body = self.emit_expr(&arm.body);
+                let break_stmt = format!("break '{lbl} ({body});");
+                for pat in &arm.patterns {
+                    match pat {
+                        TypedPat::Wildcard | TypedPat::Error => {
+                            writeln!(out, "        {{ {break_stmt} }}").unwrap();
+                        }
+                        TypedPat::Bind { name, .. } => {
+                            let var = escape_ident(name);
+                            let parts: Vec<String> = svs
+                                .iter()
+                                .zip(&elem_tys)
+                                .map(|(sv, ty)| self.clone_from_ref(sv, ty))
+                                .collect();
+                            let val = if parts.len() == 1 {
+                                format!("({},)", parts[0])
+                            } else {
+                                format!("({})", parts.join(", "))
+                            };
+                            writeln!(out, "        {{ let {var} = {val}; {break_stmt} }}").unwrap();
+                        }
+                        TypedPat::Tuple(pats) if pats.len() == svs.len() => {
+                            let mut nested = break_stmt.clone();
+                            for (i, p) in pats.iter().enumerate().rev() {
+                                let mut next = String::new();
+                                self.emit_pat_branch(&svs[i], &elem_tys[i], p, &nested, &mut next);
+                                nested = next;
+                            }
+                            out.push_str(&nested);
+                        }
+                        _ => {
+                            writeln!(out, "        {{ {break_stmt} }}").unwrap();
+                        }
+                    }
+                }
+            }
+        } else {
+            let sv = self.fresh("scrut");
+            let scrut_s = self.emit_expr(scrutinee);
+            writeln!(out, "        let {sv} = &({scrut_s});").unwrap();
+            for arm in arms {
+                let body = self.emit_expr(&arm.body);
+                let break_stmt = format!("break '{lbl} ({body});");
+                for pat in &arm.patterns {
+                    self.emit_pat_branch(&sv, &scrutinee.coerced_ty, pat, &break_stmt, &mut out);
+                }
             }
         }
+
         writeln!(
             out,
             "        unreachable!(\"non-exhaustive match verified by dbt-lower\")\n    }}"
@@ -1179,6 +1291,7 @@ impl<'a> RustEmitter<'a> {
         out
     }
 
+    /// Emits a pattern check against `scrut`, where `scrut` is an immutable reference `&T`.
     fn emit_pat_branch(
         &mut self,
         scrut: &str,
@@ -1193,7 +1306,7 @@ impl<'a> RustEmitter<'a> {
             }
             TypedPat::Bind { name, ty: bty } => {
                 let var = escape_ident(name);
-                let val_expr = clone_or_copy_expr(scrut, bty);
+                let val_expr = self.clone_from_ref(scrut, bty);
                 writeln!(out, "        {{ let {var} = {val_expr}; {on_match} }}").unwrap();
             }
             TypedPat::None => {
@@ -1209,8 +1322,7 @@ impl<'a> RustEmitter<'a> {
                 self.emit_pat_branch(&iv, inner_ty, inner, on_match, &mut inner_body);
                 writeln!(
                     out,
-                    "        if let Some({iv}) = &({scrut}) {{ let {iv} = {}; {inner_body} }}",
-                    clone_or_copy_ref(&iv, inner_ty)
+                    "        if let Some({iv}) = ({scrut}) {{ {inner_body} }}"
                 )
                 .unwrap();
             }
@@ -1218,15 +1330,15 @@ impl<'a> RustEmitter<'a> {
                 let tconst = self.schemas.grammar.token_const(*id);
                 writeln!(
                     out,
-                    "        if dbt_antlr_runtime::token::Token::get_token_type({scrut}) == __parser::{tconst} {{ {on_match} }}"
+                    "        if dbt_antlr_runtime::token::Token::get_token_type(*({scrut})) == __parser::{tconst} {{ {on_match} }}"
                 )
                 .unwrap();
             }
             TypedPat::Bool(b) => {
-                writeln!(out, "        if ({scrut}) == {b} {{ {on_match} }}").unwrap();
+                writeln!(out, "        if *({scrut}) == {b} {{ {on_match} }}").unwrap();
             }
             TypedPat::Int(n) => {
-                writeln!(out, "        if ({scrut}) == {n} {{ {on_match} }}").unwrap();
+                writeln!(out, "        if *({scrut}) == {n} {{ {on_match} }}").unwrap();
             }
             TypedPat::Str(s) => {
                 if matches!(ty, Ty::Builtin(BuiltinTy::Identifier)) {
@@ -1236,7 +1348,7 @@ impl<'a> RustEmitter<'a> {
                     )
                     .unwrap();
                 } else {
-                    writeln!(out, "        if ({scrut}) == {s:?} {{ {on_match} }}").unwrap();
+                    writeln!(out, "        if *({scrut}) == {s:?} {{ {on_match} }}").unwrap();
                 }
             }
             TypedPat::Tuple(elems) => {
@@ -1246,7 +1358,7 @@ impl<'a> RustEmitter<'a> {
                 };
                 let mut nested = on_match.to_owned();
                 for (i, p) in elems.iter().enumerate().rev() {
-                    let field_expr = format!("({scrut}).{i}");
+                    let field_expr = format!("&({scrut}).{i}");
                     let ety = elem_tys.get(i).unwrap_or(&Ty::Error);
                     let mut next = String::new();
                     self.emit_pat_branch(&field_expr, ety, p, &nested, &mut next);
@@ -1261,7 +1373,7 @@ impl<'a> RustEmitter<'a> {
                 };
                 let mut nested = on_match.to_owned();
                 for (i, p) in elems.iter().enumerate().rev() {
-                    let elem_expr = format!("({scrut})[{i}]");
+                    let elem_expr = format!("&({scrut})[{i}]");
                     let mut next = String::new();
                     self.emit_pat_branch(&elem_expr, elem_ty, p, &nested, &mut next);
                     nested = next;
@@ -1281,26 +1393,42 @@ impl<'a> RustEmitter<'a> {
                         let cr = camel(&info.constructors[idx].name);
                         writeln!(
                             out,
-                            "        if matches!({scrut}, __asdl::{}::{cr}) {{ {on_match} }}",
+                            "        if matches!(*({scrut}), __asdl::{}::{cr}) {{ {on_match} }}",
                             info.rust
                         )
                         .unwrap();
                     }
                     InfoKind::Product => {
-                        let nested = self.emit_asdl_field_pats(scrut, target, fields, on_match);
+                        let holder = if info.is_compound() {
+                            format!("*({scrut})")
+                        } else {
+                            scrut.to_owned()
+                        };
+                        let nested = self.emit_asdl_field_pats(&holder, target, fields, on_match);
                         out.push_str(&nested);
                     }
                     InfoKind::CompoundSum => {
                         let idx = target.ctor_index.expect("compound sum ctor");
                         let cr = camel(&info.constructors[idx].name);
-                        let pv = self.fresh("p");
-                        let nested = self.emit_asdl_field_pats(&pv, target, fields, on_match);
-                        writeln!(
-                            out,
-                            "        if let __asdl::{}::{cr}({pv}) = {scrut} {{ {nested} }}",
-                            info.rust
-                        )
-                        .unwrap();
+                        let is_unit_variant =
+                            info.attributes.is_empty() && info.constructors[idx].fields.is_empty();
+                        if is_unit_variant {
+                            writeln!(
+                                out,
+                                "        if matches!(*({scrut}), __asdl::{}::{cr}) {{ {on_match} }}",
+                                info.rust
+                            )
+                            .unwrap();
+                        } else {
+                            let pv = self.fresh("p");
+                            let nested = self.emit_asdl_field_pats(&pv, target, fields, on_match);
+                            writeln!(
+                                out,
+                                "        if let __asdl::{}::{cr}({pv}) = *({scrut}) {{ {nested} }}",
+                                info.rust
+                            )
+                            .unwrap();
+                        }
                     }
                 }
             }
@@ -1322,50 +1450,104 @@ impl<'a> RustEmitter<'a> {
                 .find(|f| f.name.as_deref() == Some(fname.as_str()))
                 .map_or(Ty::Error, asdl_field_ty);
             let rf = rust_field(fname);
-            let access = format!("({holder}).{rf}");
+            let access = format!("&({holder}).{rf}");
             let mut next = String::new();
             self.emit_pat_branch(&access, &fty, fpat, &nested, &mut next);
             nested = next;
         }
         nested
     }
-}
 
-fn clone_or_copy_expr(expr: &str, ty: &Ty) -> String {
-    match ty {
-        Ty::List(inner) => {
-            if ty_needs_parse_lifetime(inner) {
-                format!("({expr}).clone()")
-            } else {
-                format!(
-                    "{{ let mut __cl = bumpalo::collections::Vec::new_in(ctx.bump()); __cl.extend_from_slice(&({expr})); __cl }}"
-                )
+    fn is_rust_copy(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Builtin(_)
+            | Ty::Token
+            | Ty::TokenSet(_)
+            | Ty::CstRule(_)
+            | Ty::Unit
+            | Ty::Never
+            | Ty::Error => true,
+            Ty::Asdl(name) => {
+                let info = &self.schemas.asdl.layout.types[name];
+                info.is_compound() || info.copyable
             }
+            Ty::Option(inner) => self.is_rust_copy(inner),
+            Ty::List(_) => false,
+            Ty::Tuple(elems) => elems.iter().all(|e| self.is_rust_copy(e)),
         }
-        Ty::Tuple(elems) if elems.iter().any(|e| matches!(e, Ty::List(_))) => {
-            let parts: Vec<String> = elems
-                .iter()
-                .enumerate()
-                .map(|(i, e)| clone_or_copy_expr(&format!("({expr}).{i}"), e))
-                .collect();
-            format!("({})", parts.join(", "))
-        }
-        _ => expr.to_owned(),
     }
-}
 
-fn clone_or_copy_ref(ref_var: &str, ty: &Ty) -> String {
-    match ty {
-        Ty::List(inner) => {
-            if ty_needs_parse_lifetime(inner) {
-                format!("{ref_var}.clone()")
-            } else {
-                format!(
-                    "{{ let mut __cl = bumpalo::collections::Vec::new_in(ctx.bump()); __cl.extend_from_slice({ref_var}.as_slice()); __cl }}"
-                )
-            }
+    /// Produces an owned `T` value from an immutable reference `ref_expr: &T`.
+    fn clone_from_ref(&mut self, ref_expr: &str, ty: &Ty) -> String {
+        if self.is_rust_copy(ty) {
+            return format!("*({ref_expr})");
         }
-        _ => format!("*{ref_var}"),
+        match ty {
+            Ty::Asdl(name) => {
+                let info = &self.schemas.asdl.layout.types[name];
+                let rust_name = info.rust.clone();
+                let all_fields: Vec<dbt_asdl::schema::Field> = info
+                    .attributes
+                    .iter()
+                    .chain(info.fields.iter())
+                    .cloned()
+                    .collect();
+                let inits: Vec<String> = all_fields
+                    .iter()
+                    .filter_map(|f| {
+                        let fname = f.name.as_deref()?;
+                        let rf = rust_field(fname);
+                        let fty = asdl_field_ty(f);
+                        let fval = self.clone_from_ref(&format!("&({ref_expr}).{rf}"), &fty);
+                        Some(format!("{rf}: {fval}"))
+                    })
+                    .collect();
+                format!("__asdl::{rust_name} {{ {} }}", inits.join(", "))
+            }
+            Ty::Option(inner) => {
+                let iv = self.fresh("opt");
+                let cloned = self.clone_from_ref(&iv, inner);
+                format!("match ({ref_expr}) {{ Some({iv}) => Some({cloned}), None => None }}")
+            }
+            Ty::List(inner) => {
+                if ty_needs_parse_lifetime(inner) {
+                    if self.is_rust_copy(inner) {
+                        format!("({ref_expr}).clone()")
+                    } else {
+                        let el = self.fresh("el");
+                        let cloned = self.clone_from_ref(&el, inner);
+                        format!(
+                            "({ref_expr}).iter().map(|{el}| {cloned}).collect::<std::vec::Vec<_>>()"
+                        )
+                    }
+                } else if self.is_rust_copy(inner) {
+                    let cl = self.fresh("cl");
+                    format!(
+                        "{{ let mut {cl} = bumpalo::collections::Vec::new_in(ctx.bump()); {cl}.extend_from_slice(({ref_expr}).as_slice()); {cl} }}"
+                    )
+                } else {
+                    let cl = self.fresh("cl");
+                    let el = self.fresh("el");
+                    let cloned = self.clone_from_ref(&el, inner);
+                    format!(
+                        "{{ let mut {cl} = bumpalo::collections::Vec::new_in(ctx.bump()); for {el} in ({ref_expr}).iter() {{ {cl}.push({cloned}); }} {cl} }}"
+                    )
+                }
+            }
+            Ty::Tuple(elems) => {
+                let parts: Vec<String> = elems
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| self.clone_from_ref(&format!("&({ref_expr}).{i}"), e))
+                    .collect();
+                if parts.len() == 1 {
+                    format!("({},)", parts[0])
+                } else {
+                    format!("({})", parts.join(", "))
+                }
+            }
+            _ => format!("*({ref_expr})"),
+        }
     }
 }
 

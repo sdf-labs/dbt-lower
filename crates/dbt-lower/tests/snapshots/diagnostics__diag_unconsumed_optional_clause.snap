@@ -24,10 +24,10 @@ Error: dbt_lower::E202
 
 Advice: 
   ☞ unconsumed element `(WHERE expr)?` in `.g4`
-    ╭─[MiniSqlParser.g4:32:45]
- 31 │ select_core
- 32 │     : SELECT expr (COMMA expr)* (FROM id_)? (WHERE expr)?
+    ╭─[MiniSqlParser.g4:33:45]
+ 32 │ select_core
+ 33 │     : SELECT expr (COMMA expr)* (FROM id_)? (WHERE expr)?
     ·                                             ──────┬─────
     ·                                                   ╰── unconsumed here
- 33 │     ;
+ 34 │     ;
     ╰────

@@ -25,11 +25,45 @@ lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
         GRANT ~(SEMI | EOF)+ => unsupported!("grant_stmt"),
     }
 
+    rule object_name(first=id_ (DOT rest+=id_)*) -> object_name =
+        ObjectName { path: [first] ++ rest };
+
+    rule group_by_clause -> group_by {
+        GROUP BY ALL => GroupByAll,
+        GROUP BY first=expr (COMMA rest+=expr)* => GroupByExprs { exprs: [first] ++ rest },
+    }
+
+    rule alter_stmt -> stmt {
+        ALTER TABLE target=object_name RENAME new_name=id_ gb=group_by_clause? => {
+            let opt_target: object_name? = Some(target);
+            let cloned_target = match opt_target {
+                None => unsupported!("unreachable"),
+                Some(t) => t,
+            };
+            let gb_val: group_by? = gb;
+            let is_group_all = match gb_val {
+                Some(GroupByAll) => true,
+                Some(GroupByExprs { .. }) | None => false,
+            };
+            let op = RenameOp {
+                target: cloned_target,
+                new_name,
+                gb: gb_val,
+                is_group_all,
+            };
+            RenameOp { op }
+        },
+        ALTER .. => unsupported!("other ALTER statements"),
+    }
+
     rule set_expr(first=select_core (ops+=set_op terms+=select_core)*) -> query_body =
         fold_left(first, zip(ops, terms), |acc, (op, rhs)| match op {
             UNION q=(ALL | DISTINCT)? by_name=(BY NAME)? => SetOperation {
                 op: Union,
-                all: matches!(q, Some(ALL)),
+                all: match q {
+                    None => false,
+                    Some(t) => t == ALL,
+                },
                 by_name: by_name.is_some(),
                 left: acc,
                 right: rhs,
@@ -57,8 +91,8 @@ lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
     ) -> stmt = {
         let (columns, constraints) = collect_table_elems([first] ++ rest);
         let tag_num = match tnum {
-            Some(tok) => Some(parse_i32(tok)),
             None => None,
+            Some(tok) => Some(parse_i32(tok)),
         };
         CreateTable {
             name,
@@ -83,8 +117,12 @@ lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
         ),
     }
 
-    rule expr(base=add_expr suffixes=pred_suffix*) -> expr =
-        fold_left(base, suffixes, |acc, s| lower pred_suffix(s, left = acc, span = @span));
+    rule expr(base=add_expr suffixes=pred_suffix*) -> expr = {
+        let res = fold_left(base, suffixes, |acc, s| {
+            lower pred_suffix(s, left = acc, span = @span)
+        });
+        res
+    };
 
     rule pred_suffix(left: expr, span: span) -> expr {
         op=comp_op rhs=add_expr => BinaryOp { span, left, op, right: rhs },
@@ -120,12 +158,16 @@ lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
 
     rule paren_body -> expr {
         q=select_core => Subquery { body: q },
-        first=expr (COMMA rest+=expr)* => match rest {
-            [] => match lower(first) {
-                Subquery { body } => WrappedSubquery { body },
-                other => other,
-            },
-            items => Tuple { items: [first] ++ items },
+        first=expr (COMMA rest+=expr)* => {
+            let no_tail: expr? = None;
+            match (rest, no_tail) {
+                ([], None) => match lower(first) {
+                    Subquery { body } => WrappedSubquery { body },
+                    other => other,
+                },
+                (_, None) => Tuple { items: [first] ++ rest },
+                (_, Some(extra)) => Tuple { items: [first] ++ rest ++ [extra] },
+            }
         },
     }
 

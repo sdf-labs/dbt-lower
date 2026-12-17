@@ -124,7 +124,7 @@ enum RawBindKind {
     PresenceGroup,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct UnaccountedElem {
     description: String,
     g4_span: G4Span,
@@ -148,9 +148,18 @@ enum AlignMismatch {
     },
 }
 
+#[derive(Clone)]
 struct AlignOk {
     binds: Vec<RawBind>,
     unaccounted: Vec<UnaccountedElem>,
+}
+fn active_binding(pe: &EbnfElem) -> Option<dbt_asdl::Identifier> {
+    pe.binding.filter(|id| id.as_str() != "_")
+}
+
+fn describe_g4_block_tokens(tokens: &BTreeSet<i32>, grammar: &GrammarSchema) -> String {
+    let names: Vec<String> = tokens.iter().map(|&id| grammar.token_label(id)).collect();
+    format!("({})", names.join(" | "))
 }
 
 /// Aligns one `.lower` rule arm (or inline CST `match` arm) against `rule`.
@@ -190,6 +199,7 @@ pub(crate) fn align_rule_arm(
         pattern,
         arm_span,
         body_is_unsupported,
+        already_covered,
         grammar,
         diags,
     )
@@ -366,10 +376,12 @@ fn align_unlabeled_arm(
     pattern: &[EbnfElem],
     arm_span: Span,
     body_is_unsupported: bool,
+    already_covered: &BTreeSet<usize>,
     grammar: &GrammarSchema,
     diags: &mut DiagCollector,
 ) -> Option<AlignedArm> {
     let mut best_mismatch: Option<(usize, usize, AlignMismatch)> = None;
+    let mut matches: Vec<(usize, AlignOk)> = Vec::new();
 
     for (alt_idx, g4_alt) in rule.alternatives.iter().enumerate() {
         let elem_leaves = &auto.alts[alt_idx].nfa.elem_leaves;
@@ -382,17 +394,7 @@ fn align_unlabeled_arm(
             grammar,
         ) {
             Ok(ok) => {
-                if !body_is_unsupported {
-                    report_unaccounted(&ok.unaccounted, grammar, diags);
-                }
-                let slots = finalize_bindings(ok.binds, arm_span, grammar, diags);
-                return Some(AlignedArm {
-                    matched_alts: vec![alt_idx],
-                    is_token_wildcard: false,
-                    wildcard_binding: None,
-                    is_catch_all: false,
-                    slots,
-                });
+                matches.push((alt_idx, ok));
             }
             Err((score, mismatch)) => {
                 let better = best_mismatch
@@ -403,6 +405,74 @@ fn align_unlabeled_arm(
                 }
             }
         }
+    }
+
+    if !matches.is_empty() {
+        let uncovered: Vec<(usize, AlignOk)> = matches
+            .iter()
+            .filter(|(idx, _)| !already_covered.contains(idx))
+            .cloned()
+            .collect();
+
+        if uncovered.is_empty() {
+            let matched_alts: Vec<usize> = matches.iter().map(|(i, _)| *i).collect();
+            let (_, first_ok) = matches.into_iter().next().expect("non-empty matches");
+            let slots = finalize_bindings(first_ok.binds, arm_span, grammar, diags);
+            return Some(AlignedArm {
+                matched_alts,
+                is_token_wildcard: false,
+                wildcard_binding: None,
+                is_catch_all: false,
+                slots,
+            });
+        }
+
+        if uncovered.len() == 1 {
+            let (alt_idx, ok) = uncovered.into_iter().next().expect("len 1");
+            if !body_is_unsupported {
+                report_unaccounted(&ok.unaccounted, grammar, diags);
+            }
+            let slots = finalize_bindings(ok.binds, arm_span, grammar, diags);
+            return Some(AlignedArm {
+                matched_alts: vec![alt_idx],
+                is_token_wildcard: false,
+                wildcard_binding: None,
+                is_catch_all: false,
+                slots,
+            });
+        }
+
+        if uncovered.iter().all(|(_, ok)| ok.binds.is_empty()) {
+            if !body_is_unsupported {
+                for (_, ok) in &uncovered {
+                    report_unaccounted(&ok.unaccounted, grammar, diags);
+                }
+            }
+            return Some(AlignedArm {
+                matched_alts: uncovered.into_iter().map(|(i, _)| i).collect(),
+                is_token_wildcard: false,
+                wildcard_binding: None,
+                is_catch_all: false,
+                slots: Vec::new(),
+            });
+        }
+
+        let alt_nums: Vec<String> = uncovered
+            .iter()
+            .map(|(i, _)| format!("#{}", i + 1))
+            .collect();
+        let diag = diags.error(
+            "dbt_lower::E105",
+            arm_span,
+            format!(
+                "ambiguous pattern matches multiple alternatives ({}) of rule `{}` while binding variables",
+                alt_nums.join(", "),
+                rule.name
+            ),
+            "ambiguous multi-alternative pattern",
+        );
+        diag.with_help("disambiguate the pattern or split into separate arms");
+        return None;
     }
 
     if let Some((score, alt_idx, mismatch)) = best_mismatch
@@ -510,7 +580,7 @@ fn align_elem(
             });
         }
         let mut binds = Vec::new();
-        if let Some(binding) = pe.binding {
+        if let Some(binding) = active_binding(pe) {
             let eff_card = outer_card.combine(ge.quantifier);
             let bind_kind = infer_g4_bind_kind(&ge.kind);
             binds.push(RawBind {
@@ -547,7 +617,7 @@ fn align_elem(
 
     match (pe.atom.as_ref(), &ge.kind) {
         (EbnfAtom::EbnfIdent(id), ElementKind::RuleCall(rc)) if id.name.as_str() == rc.name => {
-            if let Some(binding) = pe.binding {
+            if let Some(binding) = active_binding(pe) {
                 binds.push(RawBind {
                     name: binding.as_str().to_owned(),
                     span: pe.span,
@@ -556,7 +626,7 @@ fn align_elem(
                     explicit_list: pe.bind_kind == Some(BindKind::List),
                     leaves: glr.leaves.clone().collect(),
                 });
-            } else if !inside_bound {
+            } else if !is_bound {
                 unaccounted.push(UnaccountedElem {
                     description: format!("subrule `{}`", rc.name),
                     g4_span: ge.span,
@@ -567,7 +637,7 @@ fn align_elem(
         (EbnfAtom::EbnfIdent(id), ElementKind::Terminal(t))
             if grammar.token_id(id.name.as_str()) == Some(t.token_type) =>
         {
-            if let Some(binding) = pe.binding {
+            if let Some(binding) = active_binding(pe) {
                 let kind = if grammar.is_value_token(t.token_type) {
                     RawBindKind::Token
                 } else {
@@ -581,7 +651,7 @@ fn align_elem(
                     explicit_list: pe.bind_kind == Some(BindKind::List),
                     leaves: glr.leaves.clone().collect(),
                 });
-            } else if !inside_bound
+            } else if !is_bound
                 && (grammar.is_value_token(t.token_type)
                     || matches!(ge.quantifier, G4Quant::Optional { .. }))
             {
@@ -593,7 +663,7 @@ fn align_elem(
             }
         }
         (EbnfAtom::EbnfIdent(id), ElementKind::Eof) if id.name.as_str() == "EOF" => {
-            if let Some(binding) = pe.binding {
+            if let Some(binding) = active_binding(pe) {
                 binds.push(RawBind {
                     name: binding.as_str().to_owned(),
                     span: pe.span,
@@ -677,7 +747,8 @@ fn align_positive_set(
     }
     let mut binds = Vec::new();
     let mut unaccounted = Vec::new();
-    if let Some(binding) = pe.binding {
+    let is_bound = pe.binding.is_some() || inside_bound;
+    if let Some(binding) = active_binding(pe) {
         binds.push(RawBind {
             name: binding.as_str().to_owned(),
             span: pe.span,
@@ -686,7 +757,7 @@ fn align_positive_set(
             explicit_list: pe.bind_kind == Some(BindKind::List),
             leaves: glr.leaves.clone().collect(),
         });
-    } else if !inside_bound && matches!(ge.quantifier, G4Quant::Optional { .. }) {
+    } else if !is_bound && (g4_tokens.len() > 1 || eff_card != ContextCard::One) {
         unaccounted.push(UnaccountedElem {
             description: describe_g4_elem(ge, grammar),
             g4_span: ge.span,
@@ -729,7 +800,8 @@ fn align_negated_set(
     }
     let mut binds = Vec::new();
     let mut unaccounted = Vec::new();
-    if let Some(binding) = pe.binding {
+    let is_bound = pe.binding.is_some() || inside_bound;
+    if let Some(binding) = active_binding(pe) {
         binds.push(RawBind {
             name: binding.as_str().to_owned(),
             span: pe.span,
@@ -738,7 +810,7 @@ fn align_negated_set(
             explicit_list: pe.bind_kind == Some(BindKind::List),
             leaves: glr.leaves.clone().collect(),
         });
-    } else if !inside_bound {
+    } else if !is_bound {
         unaccounted.push(UnaccountedElem {
             description: describe_g4_elem(ge, grammar),
             g4_span: ge.span,
@@ -771,7 +843,7 @@ fn align_block_group(
         }
         let mut binds = Vec::new();
         let mut unaccounted = Vec::new();
-        if let Some(binding) = pe.binding {
+        if let Some(binding) = active_binding(pe) {
             binds.push(RawBind {
                 name: binding.as_str().to_owned(),
                 span: pe.span,
@@ -780,9 +852,9 @@ fn align_block_group(
                 explicit_list: pe.bind_kind == Some(BindKind::List),
                 leaves: glr.leaves.clone().collect(),
             });
-        } else if !is_bound && eff_card == ContextCard::Optional {
+        } else if !is_bound && (g4_toks.len() > 1 || eff_card != ContextCard::One) {
             unaccounted.push(UnaccountedElem {
-                description: "optional token choice".to_owned(),
+                description: describe_g4_block_tokens(&g4_toks, grammar),
                 g4_span: block.span,
                 pat_span: pe.span,
             });
@@ -831,7 +903,7 @@ fn align_block_group(
         unaccounted.extend(sub.unaccounted);
     }
 
-    if let Some(binding) = pe.binding {
+    if let Some(binding) = active_binding(pe) {
         binds.push(RawBind {
             name: binding.as_str().to_owned(),
             span: pe.span,
@@ -840,9 +912,16 @@ fn align_block_group(
             explicit_list: pe.bind_kind == Some(BindKind::List),
             leaves: glr.leaves.clone().collect(),
         });
-    } else if !is_bound && binds.is_empty() && eff_card == ContextCard::Optional {
+    } else if !is_bound
+        && binds.is_empty()
+        && (eff_card != ContextCard::One || block.alternatives.len() > 1)
+    {
         unaccounted.push(UnaccountedElem {
-            description: "optional group".to_owned(),
+            description: if block.alternatives.len() > 1 {
+                "choice group".to_owned()
+            } else {
+                "optional/repeated group".to_owned()
+            },
             g4_span: block.span,
             pat_span: pe.span,
         });

@@ -7,9 +7,9 @@ expression: render_diag(err)
 Error: dbt_lower::E128
 
   × missing required field(s) `op: bin_op` in constructor `BinaryOp`
-    ╭─[missing_asdl_field.lower:6:49]
+    ╭─[missing_asdl_field.lower:6:51]
   5 │             e=primary_expr => e,
-  6 │ ╭─▶         l=add_expr (PLUS | MINUS) r=add_expr => BinaryOp {
+  6 │ ╭─▶         l=add_expr _=(PLUS | MINUS) r=add_expr => BinaryOp {
   7 │ │               left: l,
   8 │ │               right: r,
   9 │ ├─▶         },

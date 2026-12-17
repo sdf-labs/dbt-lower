@@ -501,10 +501,12 @@ fn check_expr_exhaustiveness(
             }
             check_expr_exhaustiveness(tail, schemas, projected, diags);
         }
+        TypedExprKind::TokenTypeEq { tok, .. } => {
+            check_expr_exhaustiveness(tok, schemas, projected, diags);
+        }
         TypedExprKind::Var(_)
         | TypedExprKind::NoneLit
         | TypedExprKind::UnitCtor { .. }
-        | TypedExprKind::TokenLit(_)
         | TypedExprKind::StrLit(_)
         | TypedExprKind::IntLit(_)
         | TypedExprKind::BoolLit(_)
@@ -514,73 +516,109 @@ fn check_expr_exhaustiveness(
 }
 
 fn collect_used_vars(expr: &TypedExpr, out: &mut HashSet<String>) {
+    let empty = HashSet::new();
+    collect_used_vars_scoped(expr, &empty, out);
+}
+
+fn collect_used_vars_scoped(
+    expr: &TypedExpr,
+    shadowed: &HashSet<String>,
+    out: &mut HashSet<String>,
+) {
     match &expr.kind {
         TypedExprKind::Var(name) => {
-            out.insert(name.clone());
+            if !shadowed.contains(name) {
+                out.insert(name.clone());
+            }
         }
         TypedExprKind::StructLit { fields, .. } => {
             for (_, v) in fields {
-                collect_used_vars(v, out);
+                collect_used_vars_scoped(v, shadowed, out);
             }
         }
         TypedExprKind::ListLit(es) | TypedExprKind::TupleLit(es) => {
             for e in es {
-                collect_used_vars(e, out);
+                collect_used_vars_scoped(e, shadowed, out);
             }
         }
         TypedExprKind::SomeWrap(e)
         | TypedExprKind::SpanOf { target: e, .. }
         | TypedExprKind::Unary { operand: e, .. }
-        | TypedExprKind::Matches { scrutinee: e, .. } => {
-            collect_used_vars(e, out);
+        | TypedExprKind::Matches { scrutinee: e, .. }
+        | TypedExprKind::TokenTypeEq { tok: e, .. } => {
+            collect_used_vars_scoped(e, shadowed, out);
         }
         TypedExprKind::Zip(a, b)
         | TypedExprKind::Binary {
             left: a, right: b, ..
         } => {
-            collect_used_vars(a, out);
-            collect_used_vars(b, out);
+            collect_used_vars_scoped(a, shadowed, out);
+            collect_used_vars_scoped(b, shadowed, out);
         }
         TypedExprKind::FoldLeft {
-            init, iter, body, ..
+            init,
+            iter,
+            acc_pat,
+            item_pat,
+            body,
         } => {
-            collect_used_vars(init, out);
-            collect_used_vars(iter, out);
-            collect_used_vars(body, out);
+            collect_used_vars_scoped(init, shadowed, out);
+            collect_used_vars_scoped(iter, shadowed, out);
+            let mut inner = shadowed.clone();
+            collect_closure_pat_names(acc_pat, &mut inner);
+            collect_closure_pat_names(item_pat, &mut inner);
+            collect_used_vars_scoped(body, &inner, out);
         }
-        TypedExprKind::MapList { iter, body, .. } => {
-            collect_used_vars(iter, out);
-            collect_used_vars(body, out);
+        TypedExprKind::MapList {
+            iter,
+            item_pat,
+            body,
+        } => {
+            collect_used_vars_scoped(iter, shadowed, out);
+            let mut inner = shadowed.clone();
+            collect_closure_pat_names(item_pat, &mut inner);
+            collect_used_vars_scoped(body, &inner, out);
         }
         TypedExprKind::ExternCall { args, .. } | TypedExprKind::Unsupported { args } => {
             for a in args {
-                collect_used_vars(a, out);
+                collect_used_vars_scoped(a, shadowed, out);
             }
         }
         TypedExprKind::MethodCall { receiver, args, .. } => {
-            collect_used_vars(receiver, out);
+            collect_used_vars_scoped(receiver, shadowed, out);
             for a in args {
-                collect_used_vars(a, out);
+                collect_used_vars_scoped(a, shadowed, out);
             }
         }
         TypedExprKind::LowerCall { target, args, .. } => {
-            collect_used_vars(target, out);
+            collect_used_vars_scoped(target, shadowed, out);
             for a in args {
-                collect_used_vars(a, out);
+                collect_used_vars_scoped(a, shadowed, out);
             }
         }
         TypedExprKind::Match { scrutinee, arms } => {
-            collect_used_vars(scrutinee, out);
+            collect_used_vars_scoped(scrutinee, shadowed, out);
             for arm in arms {
-                collect_used_vars(&arm.body, out);
+                let mut inner = shadowed.clone();
+                for pat in &arm.patterns {
+                    collect_typed_pat_names(pat, &mut inner);
+                }
+                collect_used_vars_scoped(&arm.body, &inner, out);
             }
         }
         TypedExprKind::CstMatch {
             scrutinee, arms, ..
         } => {
-            collect_used_vars(scrutinee, out);
+            collect_used_vars_scoped(scrutinee, shadowed, out);
             for arm in arms {
-                collect_used_vars(&arm.body, out);
+                let mut inner = shadowed.clone();
+                if let Some(wb) = &arm.wildcard_binding {
+                    inner.insert(wb.clone());
+                }
+                for slot in &arm.slots {
+                    inner.insert(slot.name.clone());
+                }
+                collect_used_vars_scoped(&arm.body, &inner, out);
             }
         }
         TypedExprKind::If {
@@ -588,23 +626,64 @@ fn collect_used_vars(expr: &TypedExpr, out: &mut HashSet<String>) {
             then_branch,
             else_branch,
         } => {
-            collect_used_vars(cond, out);
-            collect_used_vars(then_branch, out);
-            collect_used_vars(else_branch, out);
+            collect_used_vars_scoped(cond, shadowed, out);
+            collect_used_vars_scoped(then_branch, shadowed, out);
+            collect_used_vars_scoped(else_branch, shadowed, out);
         }
         TypedExprKind::Block { stmts, tail } => {
-            for (_, v) in stmts {
-                collect_used_vars(v, out);
+            let mut inner = shadowed.clone();
+            for (pat, v) in stmts {
+                collect_used_vars_scoped(v, &inner, out);
+                collect_closure_pat_names(pat, &mut inner);
             }
-            collect_used_vars(tail, out);
+            collect_used_vars_scoped(tail, &inner, out);
         }
         TypedExprKind::NoneLit
         | TypedExprKind::UnitCtor { .. }
-        | TypedExprKind::TokenLit(_)
         | TypedExprKind::StrLit(_)
         | TypedExprKind::IntLit(_)
         | TypedExprKind::BoolLit(_)
         | TypedExprKind::CurrentSpan
         | TypedExprKind::Error => {}
+    }
+}
+
+fn collect_closure_pat_names(pat: &crate::sema::types::TypedClosurePat, out: &mut HashSet<String>) {
+    match pat {
+        crate::sema::types::TypedClosurePat::Wildcard => {}
+        crate::sema::types::TypedClosurePat::Ident(name, _) => {
+            out.insert(name.clone());
+        }
+        crate::sema::types::TypedClosurePat::Tuple(elems) => {
+            for e in elems {
+                collect_closure_pat_names(e, out);
+            }
+        }
+    }
+}
+
+fn collect_typed_pat_names(pat: &crate::sema::types::TypedPat, out: &mut HashSet<String>) {
+    match pat {
+        crate::sema::types::TypedPat::Bind { name, .. } => {
+            out.insert(name.clone());
+        }
+        crate::sema::types::TypedPat::Some(inner) => collect_typed_pat_names(inner, out),
+        crate::sema::types::TypedPat::Tuple(elems) | crate::sema::types::TypedPat::List(elems) => {
+            for e in elems {
+                collect_typed_pat_names(e, out);
+            }
+        }
+        crate::sema::types::TypedPat::AsdlCtor { fields, .. } => {
+            for (_, p) in fields {
+                collect_typed_pat_names(p, out);
+            }
+        }
+        crate::sema::types::TypedPat::Wildcard
+        | crate::sema::types::TypedPat::None
+        | crate::sema::types::TypedPat::Token(_)
+        | crate::sema::types::TypedPat::Bool(_)
+        | crate::sema::types::TypedPat::Int(_)
+        | crate::sema::types::TypedPat::Str(_)
+        | crate::sema::types::TypedPat::Error => {}
     }
 }

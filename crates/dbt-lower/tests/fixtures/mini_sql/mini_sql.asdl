@@ -20,6 +20,7 @@ module MiniSql
                      identifier? tag_name,
                      int? tag_num)
        | DropTable(identifier name, bool if_exists)
+       | RenameOp(rename_op op)
        attributes (span span)
 
   column_def = (identifier name, identifier data_type, bool not_null)
@@ -27,6 +28,15 @@ module MiniSql
 
   table_constraint = (identifier name, identifier column)
                      attributes (span span)
+
+  object_name = (identifier* path)
+                attributes (span span)
+
+  group_by = GroupByAll
+           | GroupByExprs(expr* exprs)
+
+  rename_op = (object_name target, identifier new_name, group_by? gb, bool is_group_all)
+              attributes (span span)
 
   query_body = Select(expr* projection, identifier? from_table, expr? filter)
              | SetOperation(set_op_kind op, bool all, bool by_name,

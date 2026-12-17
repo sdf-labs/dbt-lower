@@ -31,6 +31,12 @@ PRIMARY    : 'PRIMARY';
 KEY        : 'KEY';
 TAG        : 'TAG';
 GRANT      : 'GRANT';
+ALTER      : 'ALTER';
+VIEW       : 'VIEW';
+SCHEMA     : 'SCHEMA';
+RENAME     : 'RENAME';
+GROUP      : 'GROUP';
+DOT        : '.';
 
 LPAREN     : '(';
 RPAREN     : ')';
