@@ -24,10 +24,14 @@ use crate::diag::{ParseError, SyntaxDiagnostic};
     non_snake_case,
     non_camel_case_types,
     non_upper_case_globals,
+    missing_debug_implementations,
     unused_braces,
     unused_parens,
+    unused_qualifications,
     dead_code,
-    clippy::all
+    clippy::all,
+    clippy::too_many_lines,
+    clippy::str_to_string
 )]
 pub(crate) mod parser_gen {
     pub mod loweringlexer {
@@ -81,7 +85,7 @@ where
             message: format!("syntax error: {msg}"),
             src: Arc::clone(&self.named_src),
             span,
-            label: msg.to_string(),
+            label: msg.to_owned(),
             help: None,
         });
     }
@@ -128,7 +132,7 @@ fn byte_span_for_line_col(src: &str, line: u32, column: i32) -> SourceSpan {
 /// deterministic diagnostics and snapshot baselines).
 pub fn parse_str(source_name: impl Into<String>, src: &str) -> Result<Spec, ParseError> {
     let source_name = source_name.into();
-    let named_src = Arc::new(NamedSource::new(source_name.clone(), src.to_string()));
+    let named_src = Arc::new(NamedSource::new(source_name.clone(), src.to_owned()));
     let diagnostics = Rc::new(RefCell::new(Vec::<SyntaxDiagnostic>::new()));
 
     let result = Arena::with(|arena| {
@@ -155,10 +159,10 @@ pub fn parse_str(source_name: impl Into<String>, src: &str) -> Result<Spec, Pars
         }
         let Ok(spec_ctx) = root_res else {
             diagnostics.borrow_mut().push(SyntaxDiagnostic {
-                message: "unexpected parser failure".to_string(),
+                message: "unexpected parser failure".to_owned(),
                 src: Arc::clone(&named_src),
                 span: SourceSpan::new(0.into(), 0),
-                label: "parse aborted".to_string(),
+                label: "parse aborted".to_owned(),
                 help: None,
             });
             return None;

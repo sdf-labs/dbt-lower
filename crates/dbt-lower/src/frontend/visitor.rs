@@ -72,7 +72,7 @@ impl<'s> AstBuilder<'s> {
         let span = self.token_span(tok);
         let Some(inner) = raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
             self.push_error(span, "malformed string literal", "expected quoted string");
-            return raw.to_string().into_boxed_str();
+            return raw.to_owned().into_boxed_str();
         };
         let mut out = String::with_capacity(inner.len());
         let mut chars = inner.chars();

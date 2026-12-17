@@ -1,6 +1,15 @@
 //! Generated AST types for the `.lower` DSL (from `schema/lowering.asdl`).
 
-#![allow(missing_docs, dead_code, unused_imports, clippy::all)]
+#![allow(
+    missing_docs,
+    missing_debug_implementations,
+    dead_code,
+    unused_imports,
+    unused_qualifications,
+    clippy::all,
+    clippy::too_many_lines,
+    clippy::str_to_string
+)]
 
 pub(crate) mod shared {
     include!(concat!(env!("OUT_DIR"), "/lowering_ast.rs"));
