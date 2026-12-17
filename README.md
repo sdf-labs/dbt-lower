@@ -166,12 +166,12 @@ Add `dbt-lower` as a build dependency and `dbt-lower-runtime` as a runtime depen
 bumpalo = { version = "3", features = ["collections"] }
 dbt-antlr-runtime = "0.19.0"
 dbt-asdl = { version = "2.1.1", default-features = false }
-dbt-lower-runtime = { path = "../dbt-lower/crates/dbt-lower-runtime" }
+dbt-lower-runtime = "1.0"
 
 [build-dependencies]
 dbt-antlr-codegen = { version = "0.19.0", default-features = false, features = ["generator"] }
 dbt-asdl = { version = "2.1.1", default-features = false }
-dbt-lower = { path = "../dbt-lower/crates/dbt-lower" }
+dbt-lower = "1.0"
 ```
 
 ### `build.rs`
