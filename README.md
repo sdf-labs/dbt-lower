@@ -49,6 +49,7 @@ lowering MySql from "MySqlParser.g4" to Sql in "sql.asdl" {
 | `extern fn name(p: ty, ...) -> ret;` | Declares a Rust helper method on `<Name>LoweringContext`. |
 | `fn name(p: ty, ...) -> ret = expr;` | Declares a module-private helper function. Participates in fallibility tracking. |
 | `extern rule name(ctx, p: ty, ...) -> ret;` | Delegates a grammar rule to a hand-written Rust method on `<Name>LoweringContext`. |
+| `#[produces(CtorA, CtorB)] extern fn ...` or `extern rule ...` | Narrows the static ASDL footprint of an escape hatch to the listed sum constructors. |
 | `unwrap rule r -> ret;` | Auto-unwraps a rule whose alternatives each contain one child subrule that lowers to `ret`. |
 | `unwrap rule (r1 \| r2 \| ...) -> ret;` | Applies `unwrap rule` to a group of rules. |
 | `[entry] [default] rule r[(params)] -> ret { ... }` | Defines a multi-arm lowering rule over the alternatives of `.g4` rule `r`. |
@@ -133,6 +134,33 @@ Unresolved `UPPER_CASE` and `PascalCase` names fail with `E115` instead of bindi
 
 ---
 
+## Static ASDL Footprint
+
+`dbt-lower` can report the static set of ASDL constructors and fields that a `.lower` specification can produce. Use `Config::footprint` or run the CLI command:
+
+```sh
+dbt-lower footprint spec.lower
+```
+
+The result is an `AsdlFootprint` with these fields:
+
+- `asdl_module`: target ASDL module name.
+- `inhabited_ctors`: sorted set of product and sum constructor keys. A product key is `type`. A sum constructor key is `type::Ctor`.
+- `populated_fields`: sorted map from constructor key to the set of fields that lowering code can set to a non-default value.
+
+Omitted ASDL fields hold the canonical default value: `false` for `bool`, `None` for `T?`, and an empty sequence for `T*`. The analyzer does not include `span` attribute fields in `populated_fields`. It also excludes fields that every initialization sets to a literal default value.
+
+`#[produces(CtorA, CtorB)]` narrows the output of an `extern fn` or `extern rule` escape hatch. Add this attribute when the Rust implementation constructs only a known subset of an ASDL sum type:
+
+```rust
+#[produces(Varchar, Struct)]
+extern fn dispatch_type(tok: token) -> Result<data_type>;
+```
+
+The return type of a `#[produces(...)]` declaration must contain one ASDL sum type. Each name must resolve to a constructor of that sum type. A nested field of the narrowed type uses the same constructor subset.
+
+---
+
 ## Runtime Contract (`dbt-lower-runtime` and `<Name>LoweringContext`)
 
 Generated Rust files depend only on `bumpalo`, `dbt-antlr-runtime`, `dbt-asdl`, and `dbt-lower-runtime`.
@@ -213,5 +241,6 @@ Run `dbt-lower` directly from the command line to inspect or check specification
 dbt-lower parse spec.lower
 dbt-lower dump-ast spec.lower
 dbt-lower check spec.lower
+dbt-lower footprint spec.lower
 dbt-lower generate spec.lower out.rs --parser-mod crate::parser --asdl-mod crate::ast::arena
 ```

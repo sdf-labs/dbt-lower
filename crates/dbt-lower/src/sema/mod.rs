@@ -9,17 +9,17 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use dbt_antlr_codegen::inspect::{ElementKind, Quantifier as G4Quant};
 
-use crate::ast::owned::{Decl, RuleBody, Spec, TokenPat, TypeRef};
+use crate::ast::owned::{Decl, ProducesAttr, RuleBody, Spec, TokenPat, TypeRef};
 use crate::ast::{Quantifier as AstQuant, Span};
 use crate::diag::DiagCollector;
 use crate::projection::ProjectedCst;
-use crate::schemas::{GrammarSchema, SchemaEnv};
+use crate::schemas::{CtorTarget, GrammarSchema, SchemaEnv};
 
 use self::ebnf::{align_rule_arm, describe_g4_elem, is_single_token_alt, single_token_alt_ids};
 use self::expr::{DeclIndex, ExprChecker, LocalFnSig, RuleSig, is_unsupported_expr};
 use self::types::{
-    BuiltinTy, ExternFnId, LocalFnId, RuleId, Ty, TypedExternFn, TypedLocalFn, TypedRule,
-    TypedRuleArm, TypedRuleKind, TypedSpec, TypedTokenMapArm, TypedTokenPat, UnwrapAlt,
+    BuiltinTy, ExternFnId, LocalFnId, ProducesSpec, RuleId, Ty, TypedExternFn, TypedLocalFn,
+    TypedRule, TypedRuleArm, TypedRuleKind, TypedSpec, TypedTokenMapArm, TypedTokenPat, UnwrapAlt,
 };
 
 struct PendingRule<'a> {
@@ -38,6 +38,7 @@ enum PendingRuleSource<'a> {
     Extern {
         ctx_param: String,
         declared_fallible: bool,
+        produces: Option<ProducesSpec>,
     },
     Unwrap,
     Body(&'a RuleBody),
@@ -154,6 +155,7 @@ fn collect_declarations<'a>(
                 }
                 let params = resolve_params(&ef.params, schemas, diags);
                 let (ret_ty, fallible) = resolve_ret_type_ref(&ef.ret, schemas, diags);
+                let produces = resolve_produces(ef.produces.as_ref(), &ret_ty, schemas, diags);
                 let id = ExternFnId(extern_fns.len());
                 extern_by_name.insert(name.clone(), id);
                 extern_fns.push(TypedExternFn {
@@ -162,6 +164,7 @@ fn collect_declarations<'a>(
                     params,
                     ret_ty,
                     fallible,
+                    produces,
                     span: ef.span,
                 });
             }
@@ -209,6 +212,7 @@ fn collect_declarations<'a>(
                 };
                 let params = resolve_params(&er.params, schemas, diags);
                 let (ret_ty, declared_fallible) = resolve_ret_type_ref(&er.ret, schemas, diags);
+                let produces = resolve_produces(er.produces.as_ref(), &ret_ty, schemas, diags);
                 let id = RuleId(pending.len());
                 register_rule_sig(
                     id,
@@ -232,6 +236,7 @@ fn collect_declarations<'a>(
                     source: PendingRuleSource::Extern {
                         ctx_param: er.ctx_param.as_str().to_owned(),
                         declared_fallible,
+                        produces,
                     },
                     span: er.span,
                 });
@@ -423,6 +428,104 @@ fn lookup_grammar_rule(
     }
 }
 
+fn resolve_produces(
+    attr: Option<&ProducesAttr>,
+    ret_ty: &Ty,
+    schemas: &SchemaEnv,
+    diags: &mut DiagCollector,
+) -> Option<ProducesSpec> {
+    let attr = attr?;
+    if ret_ty.contains_error() {
+        return None;
+    }
+    let mut asdl_types = BTreeSet::new();
+    ret_ty.collect_asdl_type_names(&mut asdl_types);
+    if asdl_types.is_empty() {
+        diags.error(
+            "dbt_lower::E143",
+            attr.span,
+            "`#[produces(...)]` requires an ASDL return type",
+            "no ASDL return type",
+        );
+        return None;
+    }
+    if asdl_types.len() > 1 {
+        let names: Vec<&str> = asdl_types.iter().map(String::as_str).collect();
+        diags.error(
+            "dbt_lower::E143",
+            attr.span,
+            format!(
+                "`#[produces(...)]` requires a single ASDL return type, found `{}`",
+                names.join("`, `")
+            ),
+            "multiple ASDL return types",
+        );
+        return None;
+    }
+    let type_name = asdl_types.iter().next().expect("checked len 1").clone();
+    let info = schemas.asdl.type_info(&type_name)?;
+    if info.kind == dbt_asdl::codegen::rust::InfoKind::Product {
+        diags.error(
+            "dbt_lower::E143",
+            attr.span,
+            format!(
+                "`#[produces(...)]` requires an ASDL sum return type, but `{type_name}` is a product type"
+            ),
+            "product return type",
+        );
+        return None;
+    }
+    let mut targets: Vec<CtorTarget> = Vec::new();
+    for ident in &attr.ctors {
+        let name = ident.as_str();
+        let resolved = schemas.asdl.resolve_ctor(name, Some(&type_name));
+        let target = match resolved.as_slice() {
+            [] => {
+                let available: Vec<&str> = info
+                    .constructors
+                    .iter()
+                    .map(|ctor| ctor.name.as_str())
+                    .collect();
+                let diag = diags.error(
+                    "dbt_lower::E143",
+                    attr.span,
+                    format!(
+                        "unknown constructor `{name}` in `#[produces(...)]` for ASDL type `{type_name}`"
+                    ),
+                    "unknown constructor",
+                );
+                diag.with_help(format!("expected one of: {}", available.join(", ")));
+                continue;
+            }
+            [target] => target.clone(),
+            _ => {
+                diags.error(
+                    "dbt_lower::E143",
+                    attr.span,
+                    format!(
+                        "constructor `{name}` is ambiguous in `#[produces(...)]` for ASDL type `{type_name}`"
+                    ),
+                    "ambiguous constructor",
+                );
+                continue;
+            }
+        };
+        if !targets.iter().any(|existing| {
+            existing.type_name == target.type_name && existing.ctor_index == target.ctor_index
+        }) {
+            targets.push(target);
+        }
+    }
+    if targets.is_empty() {
+        None
+    } else {
+        Some(ProducesSpec {
+            targets,
+            span: attr.span,
+        })
+    }
+}
+
 fn resolve_params(
     params: &[crate::ast::owned::Param],
     schemas: &SchemaEnv,
@@ -540,6 +643,7 @@ fn check_pending_rule(
         PendingRuleSource::Extern {
             ctx_param,
             declared_fallible,
+            produces,
         } => TypedRule {
             id: pr.id,
             name: pr.name,
@@ -552,6 +656,7 @@ fn check_pending_rule(
             kind: TypedRuleKind::Extern {
                 ctx_param,
                 declared_fallible,
+                produces,
             },
             callees: HashSet::new(),
             local_callees: HashSet::new(),

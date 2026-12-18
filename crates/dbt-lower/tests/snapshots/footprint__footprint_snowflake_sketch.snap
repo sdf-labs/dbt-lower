@@ -1,0 +1,33 @@
+---
+source: crates/dbt-lower/tests/footprint.rs
+expression: footprint.to_json_pretty()
+---
+{
+  "asdl_module": "SnowflakeSketch",
+  "inhabited_ctors": [
+    "data_type::Struct",
+    "data_type::Varchar",
+    "stmt::CreateTable",
+    "struct_field"
+  ],
+  "populated_fields": {
+    "data_type::Struct": [
+      "fields",
+      "low_cardinality",
+      "nullable"
+    ],
+    "data_type::Varchar": [
+      "low_cardinality",
+      "nullable",
+      "precision"
+    ],
+    "stmt::CreateTable": [
+      "name",
+      "replace"
+    ],
+    "struct_field": [
+      "name",
+      "t"
+    ]
+  }
+}

@@ -42,17 +42,17 @@ lowering Lowering from "Lowering.g4" to Lowering in "../schema/lowering.asdl" {
     };
 
     rule decl -> decl {
-        #ExternFnDecl(EXTERN FN name=ident LPAREN pl=param_list? RPAREN ARROW ret=type_ref SEMI) =>
-            ExternFn { name, params: pl ?? [], ret },
+        #ExternFnDecl(pa=produces_attr? EXTERN FN name=ident LPAREN pl=param_list? RPAREN ARROW ret=type_ref SEMI) =>
+            ExternFn { name, params: pl ?? [], ret, produces: pa },
         #LocalFnDecl(FN name=ident LPAREN pl=param_list? RPAREN ARROW ret=type_ref EQ body=expr SEMI) =>
             LocalFn { name, params: pl ?? [], ret, body },
         #ExternRuleDecl(
-            mods=rule_mod* EXTERN RULE name=ident
+            pa=produces_attr? mods=rule_mod* EXTERN RULE name=ident
             LPAREN ctx_param=ident (COMMA params+=param)* _=COMMA? RPAREN
             ARROW ret=type_ref SEMI
         ) => {
             let (is_entry, is_default) = collect_rule_mods(mods);
-            ExternRule { is_entry, is_default, name, ctx_param, params, ret }
+            ExternRule { is_entry, is_default, name, ctx_param, params, ret, produces: pa }
         },
         #UnwrapRuleDecl(mods=rule_mod* UNWRAP RULE target=unwrap_target ARROW ret=type_ref SEMI) => {
             let (is_entry, is_default) = collect_rule_mods(mods);
@@ -86,6 +86,10 @@ lowering Lowering from "Lowering.g4" to Lowering in "../schema/lowering.asdl" {
 
     rule param(name=ident COLON ty=type_ref) -> param =
         Param { name, ty };
+
+    rule produces_attr(
+        HASH LBRACKET PRODUCES LPAREN first=ident (COMMA rest+=ident)* _=COMMA? RPAREN RBRACKET
+    ) -> produces_attr = ProducesAttr { ctors: [first] ++ rest };
 
     rule rule_tail -> (type_ref, rule_body) {
         #InlineRuleTail(LPAREN pat=ebnf_seq? RPAREN ARROW ret=type_ref EQ body=expr SEMI) =>

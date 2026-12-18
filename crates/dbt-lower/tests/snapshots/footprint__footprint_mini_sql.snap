@@ -1,0 +1,131 @@
+---
+source: crates/dbt-lower/tests/footprint.rs
+expression: footprint.to_json_pretty()
+---
+{
+  "asdl_module": "MiniSql",
+  "inhabited_ctors": [
+    "bin_op::Add",
+    "bin_op::Eq",
+    "bin_op::Gt",
+    "bin_op::Lt",
+    "bin_op::NotEq",
+    "bin_op::Sub",
+    "column_def",
+    "expr::Between",
+    "expr::BinaryOp",
+    "expr::Ident",
+    "expr::IntLit",
+    "expr::IsNull",
+    "expr::NullLit",
+    "expr::StrLit",
+    "expr::Subquery",
+    "expr::Tuple",
+    "expr::WrappedSubquery",
+    "file",
+    "group_by::GroupByAll",
+    "group_by::GroupByExprs",
+    "object_name",
+    "query_body::Select",
+    "query_body::SetOperation",
+    "rename_op",
+    "set_op_kind::Except",
+    "set_op_kind::Union",
+    "stmt::CreateTable",
+    "stmt::DropTable",
+    "stmt::QueryStmt",
+    "stmt::RenameOp",
+    "table_constraint"
+  ],
+  "populated_fields": {
+    "column_def": [
+      "data_type",
+      "name",
+      "not_null"
+    ],
+    "expr::Between": [
+      "e",
+      "high",
+      "low",
+      "negated"
+    ],
+    "expr::BinaryOp": [
+      "left",
+      "op",
+      "right"
+    ],
+    "expr::Ident": [
+      "name"
+    ],
+    "expr::IntLit": [
+      "value"
+    ],
+    "expr::IsNull": [
+      "e",
+      "negated"
+    ],
+    "expr::StrLit": [
+      "value"
+    ],
+    "expr::Subquery": [
+      "body"
+    ],
+    "expr::Tuple": [
+      "items"
+    ],
+    "expr::WrappedSubquery": [
+      "body"
+    ],
+    "file": [
+      "statements"
+    ],
+    "group_by::GroupByExprs": [
+      "exprs"
+    ],
+    "object_name": [
+      "path"
+    ],
+    "query_body::Select": [
+      "filter",
+      "from_table",
+      "projection"
+    ],
+    "query_body::SetOperation": [
+      "all",
+      "by_name",
+      "left",
+      "op",
+      "right"
+    ],
+    "rename_op": [
+      "gb",
+      "is_group_all",
+      "new_name",
+      "target"
+    ],
+    "stmt::CreateTable": [
+      "columns",
+      "constraints",
+      "if_not_exists",
+      "name",
+      "replace",
+      "tag_name",
+      "tag_num",
+      "temporary"
+    ],
+    "stmt::DropTable": [
+      "if_exists",
+      "name"
+    ],
+    "stmt::QueryStmt": [
+      "body"
+    ],
+    "stmt::RenameOp": [
+      "op"
+    ],
+    "table_constraint": [
+      "column",
+      "name"
+    ]
+  }
+}
