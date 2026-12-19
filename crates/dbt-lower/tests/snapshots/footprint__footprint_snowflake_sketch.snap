@@ -1,6 +1,6 @@
 ---
 source: crates/dbt-lower/tests/footprint.rs
-expression: footprint.to_json_pretty()
+expression: pretty
 ---
 {
   "asdl_module": "SnowflakeSketch",
@@ -13,11 +13,9 @@ expression: footprint.to_json_pretty()
   "populated_fields": {
     "data_type::Struct": [
       "fields",
-      "low_cardinality",
       "nullable"
     ],
     "data_type::Varchar": [
-      "low_cardinality",
       "nullable",
       "precision"
     ],

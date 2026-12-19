@@ -158,7 +158,7 @@ __parser::Lowering_LBRACE => Some(7),
 __parser::Lowering_RBRACE => Some(8),
 __parser::Lowering_STRING => Some(9),
  _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 1 => Some(0),
-51 => Some(1),
+55 => Some(1),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 1) => 1,
@@ -229,9 +229,9 @@ __parser::Lowering_LPAREN => Some(7),
 __parser::Lowering_RPAREN => Some(8),
 __parser::Lowering_SEMI => Some(9),
  _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 2 => Some(0),
-6 => Some(1),
-13 => Some(2),
-51 => Some(3),
+10 => Some(1),
+17 => Some(2),
+55 => Some(3),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 4) => 1,
@@ -271,10 +271,10 @@ __parser::Lowering_LPAREN => Some(6),
 __parser::Lowering_RPAREN => Some(7),
 __parser::Lowering_SEMI => Some(8),
 __parser::Lowering_EQ => Some(9),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 6 => Some(0),
-13 => Some(1),
-19 => Some(2),
-51 => Some(3),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 10 => Some(0),
+17 => Some(1),
+23 => Some(2),
+55 => Some(3),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 3) => 1,
@@ -316,10 +316,10 @@ __parser::Lowering_RPAREN => Some(9),
 __parser::Lowering_COMMA => Some(10),
 __parser::Lowering_SEMI => Some(11),
  _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 2 => Some(0),
-3 => Some(1),
-7 => Some(2),
-13 => Some(3),
-51 => Some(4),
+7 => Some(1),
+11 => Some(2),
+17 => Some(3),
+55 => Some(4),
  _ => None } }).expect("child in alt alphabet"), 0x7u64, 0x2000u64, &[0x6u64, 0x6u64, 0x8u64, 0x10u64, 0x20u64, 0x40u64, 0x680u64, 0x100u64, 0x680u64, 0x400u64, 0x800u64, 0x1000u64, 0x2000u64, 0x0u64], &[0x0u64, 0x3u64, 0x3u64, 0x4u64, 0x8u64, 0x10u64, 0x20u64, 0x140u64, 0x80u64, 0x140u64, 0x340u64, 0x400u64, 0x800u64, 0x1000u64], &[0x1u64, 0x2u64, 0x100u64, 0x1000u64, 0x50u64, 0x4u64, 0x8u64, 0x800u64, 0x20u64, 0x400u64, 0x280u64, 0x2000u64]);
 for (&__ch, __pos) in __children.iter().zip(__positions.into_iter()) {
     match __pos {
@@ -345,9 +345,9 @@ for &__ch in __children {
 __parser::Lowering_UNWRAP => Some(4),
 __parser::Lowering_ARROW => Some(5),
 __parser::Lowering_SEMI => Some(6),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 3 => Some(0),
-4 => Some(1),
-13 => Some(2),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 7 => Some(0),
+8 => Some(1),
+17 => Some(2),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 0) => 0,
@@ -378,10 +378,10 @@ let mut tail: Option<&'p __parser::Rule_tailContextAll<'i, 'p>> = None;
 let mut __pos: usize = 5;
 for &__ch in __children {
     let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_RULE => Some(4),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 3 => Some(0),
-4 => Some(1),
-5 => Some(2),
-8 => Some(3),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 7 => Some(0),
+8 => Some(1),
+9 => Some(2),
+12 => Some(3),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 0) => 0,
@@ -477,7 +477,7 @@ for &__ch in __children {
     let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_LPAREN => Some(1),
 __parser::Lowering_RPAREN => Some(2),
 __parser::Lowering_PIPE => Some(3),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 51 => Some(0),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 55 => Some(0),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 0) => 1,
@@ -528,7 +528,7 @@ let mut rest: std::vec::Vec<&'p __parser::ParamContextAll<'i, 'p>> = std::vec::V
 let __positions = dbt_lower_runtime::bind_u64(__children, |&__ch| (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_LPAREN => Some(1),
 __parser::Lowering_RPAREN => Some(2),
 __parser::Lowering_COMMA => Some(3),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 7 => Some(0),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 11 => Some(0),
  _ => None } }).expect("child in alt alphabet"), 0x1u64, 0x20u64, &[0x2u64, 0x34u64, 0x8u64, 0x34u64, 0x20u64, 0x0u64], &[0x0u64, 0x1u64, 0xau64, 0x4u64, 0xau64, 0x1au64], &[0xau64, 0x1u64, 0x20u64, 0x14u64]);
 for (&__ch, __pos) in __children.iter().zip(__positions.into_iter()) {
     match __pos {
@@ -566,7 +566,7 @@ where
     { let __children = dbt_antlr_runtime::tree::NodeInner::as_node(__node).children_slice(); { let mut first: Option<&'p __parser::ParamContextAll<'i, 'p>> = None;
 let mut rest: std::vec::Vec<&'p __parser::ParamContextAll<'i, 'p>> = std::vec::Vec::new();
 let __positions = dbt_lower_runtime::bind_u64(__children, |&__ch| (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_COMMA => Some(1),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 7 => Some(0),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 11 => Some(0),
  _ => None } }).expect("child in alt alphabet"), 0x1u64, 0xdu64, &[0xau64, 0x4u64, 0xau64, 0x0u64], &[0x0u64, 0x5u64, 0x2u64, 0x5u64], &[0x5u64, 0xau64]);
 for (&__ch, __pos) in __children.iter().zip(__positions.into_iter()) {
     match __pos {
@@ -622,7 +622,217 @@ let ty = __children[2].as_rule_context::<__parser::Type_refContextAll<'i, 'p>>()
 pub fn lower_produces_attr<'i, 'p, 'a, C>(
     ctx: &C,
     __node: &'p __parser::Produces_attrContextAll<'i, 'p>,
-) -> __asdl::ProducesAttr<'a>
+) -> __asdl::ProducesAttrRef<'a>
+where
+    'i: 'p,
+    C: LoweringLoweringContext<'i, 'a> + ?Sized,
+{
+    let __cur_node: &'p dyn dbt_antlr_runtime::parser_rule_context::ParserRuleContext<'i, 'p> = __node;
+    { let __children = dbt_antlr_runtime::tree::NodeInner::as_node(__node).children_slice(); { let mut items: Option<&'p __parser::Produces_item_listContextAll<'i, 'p>> = None;
+let mut __pos: usize = 7;
+for &__ch in __children {
+    let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_PRODUCES => Some(1),
+__parser::Lowering_LPAREN => Some(2),
+__parser::Lowering_RPAREN => Some(3),
+__parser::Lowering_LBRACKET => Some(4),
+__parser::Lowering_RBRACKET => Some(5),
+__parser::Lowering_HASH => Some(6),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 3 => Some(0),
+ _ => None } }).expect("child in alt alphabet");
+    __pos = match (__pos, __sym) {
+        (0, 4) => 1,
+(1, 1) => 2,
+(2, 2) => 3,
+(3, 0) => 4,
+(3, 3) => 5,
+(4, 3) => 5,
+(5, 5) => 6,
+(7, 6) => 0,
+        _ => unreachable!("projected cursor dead transition"),
+    };
+    match __pos {
+        4 => { items = Some(__ch.as_rule_context::<__parser::Produces_item_listContextAll<'i, 'p>>().expect("rule slot")); }
+        _ => {}
+    }
+}
+ &*ctx.bump().alloc(__asdl::ProducesAttr { items: match match items { Some(__opt_0) => Some(lower_produces_item_list(ctx, __opt_0)), None => None } { Some(__opt_1) => __opt_1, None => bumpalo::collections::Vec::<__asdl::ProducesItemRef<'a>>::new_in(ctx.bump()) }, span: ctx.span_of(__cur_node) }) } }
+}
+
+/// Lowers grammar rule `produces_item_list`.
+#[allow(
+    unused_variables,
+    unused_mut,
+    unused_qualifications,
+    unused_parens,
+    unreachable_code,
+    unreachable_patterns,
+    dead_code,
+    non_snake_case,
+    clippy::all,
+    clippy::pedantic
+)]
+pub fn lower_produces_item_list<'i, 'p, 'a, C>(
+    ctx: &C,
+    __node: &'p __parser::Produces_item_listContextAll<'i, 'p>,
+) -> bumpalo::collections::Vec<'a, __asdl::ProducesItemRef<'a>>
+where
+    'i: 'p,
+    C: LoweringLoweringContext<'i, 'a> + ?Sized,
+{
+    let __cur_node: &'p dyn dbt_antlr_runtime::parser_rule_context::ParserRuleContext<'i, 'p> = __node;
+    { let __children = dbt_antlr_runtime::tree::NodeInner::as_node(__node).children_slice(); { let mut first: Option<&'p __parser::Produces_itemContextAll<'i, 'p>> = None;
+let mut rest: std::vec::Vec<&'p __parser::Produces_itemContextAll<'i, 'p>> = std::vec::Vec::new();
+let __positions = dbt_lower_runtime::bind_u64(__children, |&__ch| (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_COMMA => Some(1),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 4 => Some(0),
+ _ => None } }).expect("child in alt alphabet"), 0x1u64, 0xdu64, &[0xau64, 0x4u64, 0xau64, 0x0u64], &[0x0u64, 0x5u64, 0x2u64, 0x5u64], &[0x5u64, 0xau64]);
+for (&__ch, __pos) in __children.iter().zip(__positions.into_iter()) {
+    match __pos {
+        0 => { first = Some(__ch.as_rule_context::<__parser::Produces_itemContextAll<'i, 'p>>().expect("rule slot")); }
+        2 => { rest.push(__ch.as_rule_context::<__parser::Produces_itemContextAll<'i, 'p>>().expect("rule slot")); }
+        _ => {}
+    }
+}
+let first = first.expect("required EBNF binding `first`");
+ { let __el_0 = lower_produces_item(ctx, first); let __src_1 = rest; let mut __cat_2 = bumpalo::collections::Vec::<__asdl::ProducesItemRef<'a>>::with_capacity_in(1usize + __src_1.len(), ctx.bump()); __cat_2.push(__el_0); for __it_3 in __src_1 { __cat_2.push(lower_produces_item(ctx, __it_3)); } __cat_2 } } }
+}
+
+/// Lowers grammar rule `produces_item`.
+#[allow(
+    unused_variables,
+    unused_mut,
+    unused_qualifications,
+    unused_parens,
+    unreachable_code,
+    unreachable_patterns,
+    dead_code,
+    non_snake_case,
+    clippy::all,
+    clippy::pedantic
+)]
+pub fn lower_produces_item<'i, 'p, 'a, C>(
+    ctx: &C,
+    __node: &'p __parser::Produces_itemContextAll<'i, 'p>,
+) -> __asdl::ProducesItemRef<'a>
+where
+    'i: 'p,
+    C: LoweringLoweringContext<'i, 'a> + ?Sized,
+{
+    let __cur_node: &'p dyn dbt_antlr_runtime::parser_rule_context::ParserRuleContext<'i, 'p> = __node;
+    match __node {
+        __parser::Produces_itemContextAll::ProducesWildcardFieldsContext(__alt_ctx) => { let __children = __alt_ctx.children_slice(); { let type_name = __children[0].as_rule_context::<__parser::IdentContextAll<'i, 'p>>().expect("rule slot");
+let fields = __children[4].as_rule_context::<__parser::Produces_field_listContextAll<'i, 'p>>().expect("rule slot");
+ &*ctx.bump().alloc(__asdl::ProducesItem::ProducesWildcardFields(ctx.bump().alloc(__asdl::produces_item::ProducesWildcardFields { type_name: lower_ident(ctx, type_name), fields: lower_produces_field_list(ctx, fields), span: ctx.span_of(__cur_node) }))) } },
+        __parser::Produces_itemContextAll::ProducesQualifiedCtorContext(__alt_ctx) => { let __children = __alt_ctx.children_slice(); { let mut type_name: Option<&'p __parser::IdentContextAll<'i, 'p>> = None;
+let mut ctor: Option<&'p __parser::IdentContextAll<'i, 'p>> = None;
+let mut fields: Option<&'p __parser::Produces_fieldsContextAll<'i, 'p>> = None;
+let mut __pos: usize = 4;
+for &__ch in __children {
+    let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_COLON_COLON => Some(2),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 5 => Some(0),
+55 => Some(1),
+ _ => None } }).expect("child in alt alphabet");
+    __pos = match (__pos, __sym) {
+        (0, 2) => 1,
+(1, 1) => 2,
+(2, 0) => 3,
+(4, 1) => 0,
+        _ => unreachable!("projected cursor dead transition"),
+    };
+    match __pos {
+        0 => { type_name = Some(__ch.as_rule_context::<__parser::IdentContextAll<'i, 'p>>().expect("rule slot")); }
+        2 => { ctor = Some(__ch.as_rule_context::<__parser::IdentContextAll<'i, 'p>>().expect("rule slot")); }
+        3 => { fields = Some(__ch.as_rule_context::<__parser::Produces_fieldsContextAll<'i, 'p>>().expect("rule slot")); }
+        _ => {}
+    }
+}
+let type_name = type_name.expect("required EBNF binding `type_name`");
+let ctor = ctor.expect("required EBNF binding `ctor`");
+ &*ctx.bump().alloc(__asdl::ProducesItem::ProducesCtor(ctx.bump().alloc(__asdl::produces_item::ProducesCtor { type_name: Some(lower_ident(ctx, type_name)), name: lower_ident(ctx, ctor), has_fields: (fields).is_some(), fields: match match fields { Some(__opt_0) => Some(lower_produces_fields(ctx, __opt_0)), None => None } { Some(__opt_1) => __opt_1, None => bumpalo::collections::Vec::<dbt_asdl::Identifier>::new_in(ctx.bump()) }, span: ctx.span_of(__cur_node) }))) } },
+        __parser::Produces_itemContextAll::ProducesUnqualifiedCtorContext(__alt_ctx) => { let __children = __alt_ctx.children_slice(); { let mut name: Option<&'p __parser::IdentContextAll<'i, 'p>> = None;
+let mut fields: Option<&'p __parser::Produces_fieldsContextAll<'i, 'p>> = None;
+let mut __pos: usize = 2;
+for &__ch in __children {
+    let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) {  _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 5 => Some(0),
+55 => Some(1),
+ _ => None } }).expect("child in alt alphabet");
+    __pos = match (__pos, __sym) {
+        (0, 0) => 1,
+(2, 1) => 0,
+        _ => unreachable!("projected cursor dead transition"),
+    };
+    match __pos {
+        0 => { name = Some(__ch.as_rule_context::<__parser::IdentContextAll<'i, 'p>>().expect("rule slot")); }
+        1 => { fields = Some(__ch.as_rule_context::<__parser::Produces_fieldsContextAll<'i, 'p>>().expect("rule slot")); }
+        _ => {}
+    }
+}
+let name = name.expect("required EBNF binding `name`");
+ &*ctx.bump().alloc(__asdl::ProducesItem::ProducesCtor(ctx.bump().alloc(__asdl::produces_item::ProducesCtor { type_name: None::<dbt_asdl::Identifier>, name: lower_ident(ctx, name), has_fields: (fields).is_some(), fields: match match fields { Some(__opt_2) => Some(lower_produces_fields(ctx, __opt_2)), None => None } { Some(__opt_3) => __opt_3, None => bumpalo::collections::Vec::<dbt_asdl::Identifier>::new_in(ctx.bump()) }, span: ctx.span_of(__cur_node) }))) } },
+        __parser::Produces_itemContextAll::Error(_) => unreachable!("error context in lowered CST"),
+    }
+}
+
+/// Lowers grammar rule `produces_fields`.
+#[allow(
+    unused_variables,
+    unused_mut,
+    unused_qualifications,
+    unused_parens,
+    unreachable_code,
+    unreachable_patterns,
+    dead_code,
+    non_snake_case,
+    clippy::all,
+    clippy::pedantic
+)]
+pub fn lower_produces_fields<'i, 'p, 'a, C>(
+    ctx: &C,
+    __node: &'p __parser::Produces_fieldsContextAll<'i, 'p>,
+) -> bumpalo::collections::Vec<'a, dbt_asdl::Identifier>
+where
+    'i: 'p,
+    C: LoweringLoweringContext<'i, 'a> + ?Sized,
+{
+    let __cur_node: &'p dyn dbt_antlr_runtime::parser_rule_context::ParserRuleContext<'i, 'p> = __node;
+    { let __children = dbt_antlr_runtime::tree::NodeInner::as_node(__node).children_slice(); { let mut list: Option<&'p __parser::Produces_field_listContextAll<'i, 'p>> = None;
+let mut __pos: usize = 3;
+for &__ch in __children {
+    let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_LPAREN => Some(1),
+__parser::Lowering_RPAREN => Some(2),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 6 => Some(0),
+ _ => None } }).expect("child in alt alphabet");
+    __pos = match (__pos, __sym) {
+        (0, 0) => 1,
+(0, 2) => 2,
+(1, 2) => 2,
+(3, 1) => 0,
+        _ => unreachable!("projected cursor dead transition"),
+    };
+    match __pos {
+        1 => { list = Some(__ch.as_rule_context::<__parser::Produces_field_listContextAll<'i, 'p>>().expect("rule slot")); }
+        _ => {}
+    }
+}
+ match match list { Some(__opt_0) => Some(lower_produces_field_list(ctx, __opt_0)), None => None } { Some(__opt_1) => __opt_1, None => bumpalo::collections::Vec::<dbt_asdl::Identifier>::new_in(ctx.bump()) } } }
+}
+
+/// Lowers grammar rule `produces_field_list`.
+#[allow(
+    unused_variables,
+    unused_mut,
+    unused_qualifications,
+    unused_parens,
+    unreachable_code,
+    unreachable_patterns,
+    dead_code,
+    non_snake_case,
+    clippy::all,
+    clippy::pedantic
+)]
+pub fn lower_produces_field_list<'i, 'p, 'a, C>(
+    ctx: &C,
+    __node: &'p __parser::Produces_field_listContextAll<'i, 'p>,
+) -> bumpalo::collections::Vec<'a, dbt_asdl::Identifier>
 where
     'i: 'p,
     C: LoweringLoweringContext<'i, 'a> + ?Sized,
@@ -630,24 +840,18 @@ where
     let __cur_node: &'p dyn dbt_antlr_runtime::parser_rule_context::ParserRuleContext<'i, 'p> = __node;
     { let __children = dbt_antlr_runtime::tree::NodeInner::as_node(__node).children_slice(); { let mut first: Option<&'p __parser::IdentContextAll<'i, 'p>> = None;
 let mut rest: std::vec::Vec<&'p __parser::IdentContextAll<'i, 'p>> = std::vec::Vec::new();
-let __positions = dbt_lower_runtime::bind_u64(__children, |&__ch| (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_PRODUCES => Some(1),
-__parser::Lowering_LPAREN => Some(2),
-__parser::Lowering_RPAREN => Some(3),
-__parser::Lowering_LBRACKET => Some(4),
-__parser::Lowering_RBRACKET => Some(5),
-__parser::Lowering_COMMA => Some(6),
-__parser::Lowering_HASH => Some(7),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 51 => Some(0),
- _ => None } }).expect("child in alt alphabet"), 0x1u64, 0x200u64, &[0x2u64, 0x4u64, 0x8u64, 0x10u64, 0x1a0u64, 0x40u64, 0x1a0u64, 0x100u64, 0x200u64, 0x0u64], &[0x0u64, 0x1u64, 0x2u64, 0x4u64, 0x8u64, 0x50u64, 0x20u64, 0x50u64, 0xd0u64, 0x100u64], &[0x50u64, 0x4u64, 0x8u64, 0x100u64, 0x2u64, 0x200u64, 0xa0u64, 0x1u64]);
+let __positions = dbt_lower_runtime::bind_u64(__children, |&__ch| (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_COMMA => Some(1),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 55 => Some(0),
+ _ => None } }).expect("child in alt alphabet"), 0x1u64, 0xdu64, &[0xau64, 0x4u64, 0xau64, 0x0u64], &[0x0u64, 0x5u64, 0x2u64, 0x5u64], &[0x5u64, 0xau64]);
 for (&__ch, __pos) in __children.iter().zip(__positions.into_iter()) {
     match __pos {
-        4 => { first = Some(__ch.as_rule_context::<__parser::IdentContextAll<'i, 'p>>().expect("rule slot")); }
-        6 => { rest.push(__ch.as_rule_context::<__parser::IdentContextAll<'i, 'p>>().expect("rule slot")); }
+        0 => { first = Some(__ch.as_rule_context::<__parser::IdentContextAll<'i, 'p>>().expect("rule slot")); }
+        2 => { rest.push(__ch.as_rule_context::<__parser::IdentContextAll<'i, 'p>>().expect("rule slot")); }
         _ => {}
     }
 }
 let first = first.expect("required EBNF binding `first`");
- __asdl::ProducesAttr { ctors: { let __el_0 = lower_ident(ctx, first); let __src_1 = rest; let mut __cat_2 = bumpalo::collections::Vec::<dbt_asdl::Identifier>::with_capacity_in(1usize + __src_1.len(), ctx.bump()); __cat_2.push(__el_0); for __it_3 in __src_1 { __cat_2.push(lower_ident(ctx, __it_3)); } __cat_2 }, span: ctx.span_of(__cur_node) } } }
+ { let __el_0 = lower_ident(ctx, first); let __src_1 = rest; let mut __cat_2 = bumpalo::collections::Vec::<dbt_asdl::Identifier>::with_capacity_in(1usize + __src_1.len(), ctx.bump()); __cat_2.push(__el_0); for __it_3 in __src_1 { __cat_2.push(lower_ident(ctx, __it_3)); } __cat_2 } } }
 }
 
 /// Lowers grammar rule `rule_tail`.
@@ -683,9 +887,9 @@ __parser::Lowering_LPAREN => Some(4),
 __parser::Lowering_RPAREN => Some(5),
 __parser::Lowering_SEMI => Some(6),
 __parser::Lowering_EQ => Some(7),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 13 => Some(0),
-15 => Some(1),
-19 => Some(2),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 17 => Some(0),
+19 => Some(1),
+23 => Some(2),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 1) => 1,
@@ -716,8 +920,8 @@ let __positions = dbt_lower_runtime::bind_u64(__children, |&__ch| (if let Some(_
 __parser::Lowering_LBRACE => Some(3),
 __parser::Lowering_RBRACE => Some(4),
 __parser::Lowering_COMMA => Some(5),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 9 => Some(0),
-13 => Some(1),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 13 => Some(0),
+17 => Some(1),
  _ => None } }).expect("child in alt alphabet"), 0x1u64, 0x80u64, &[0x2u64, 0x4u64, 0x88u64, 0xd0u64, 0x20u64, 0xd0u64, 0x80u64, 0x0u64], &[0x0u64, 0x1u64, 0x2u64, 0x4u64, 0x28u64, 0x10u64, 0x28u64, 0x6cu64], &[0x28u64, 0x2u64, 0x1u64, 0x4u64, 0x80u64, 0x50u64]);
 for (&__ch, __pos) in __children.iter().zip(__positions.into_iter()) {
     match __pos {
@@ -739,8 +943,8 @@ __parser::Lowering_RBRACE => Some(5),
 __parser::Lowering_COMMA => Some(6),
 __parser::Lowering_SEMI => Some(7),
 __parser::Lowering_EQ => Some(8),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 11 => Some(0),
-13 => Some(1),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 15 => Some(0),
+17 => Some(1),
  _ => None } }).expect("child in alt alphabet"), 0x1u64, 0x400u64, &[0x2u64, 0x4u64, 0x8u64, 0x10u64, 0x220u64, 0x340u64, 0x80u64, 0x340u64, 0x200u64, 0x400u64, 0x0u64], &[0x0u64, 0x1u64, 0x2u64, 0x4u64, 0x8u64, 0x10u64, 0xa0u64, 0x40u64, 0xa0u64, 0x1b0u64, 0x200u64], &[0xa0u64, 0x2u64, 0x8u64, 0x1u64, 0x10u64, 0x200u64, 0x140u64, 0x400u64, 0x4u64]);
 for (&__ch, __pos) in __children.iter().zip(__positions.into_iter()) {
     match __pos {
@@ -788,8 +992,8 @@ let mut __pos: usize = 5;
 for &__ch in __children {
     let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_FAT_ARROW => Some(2),
 __parser::Lowering_PIPE => Some(3),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 10 => Some(0),
-19 => Some(1),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 14 => Some(0),
+23 => Some(1),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 3) => 1,
@@ -843,8 +1047,8 @@ for &__ch in __children {
     let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_LPAREN => Some(2),
 __parser::Lowering_RPAREN => Some(3),
 __parser::Lowering_HASH => Some(4),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 15 => Some(0),
-51 => Some(1),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 19 => Some(0),
+55 => Some(1),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 1) => 1,
@@ -898,8 +1102,8 @@ let mut __pos: usize = 5;
 for &__ch in __children {
     let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_FAT_ARROW => Some(2),
 __parser::Lowering_PIPE => Some(3),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 12 => Some(0),
-19 => Some(1),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 16 => Some(0),
+23 => Some(1),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 3) => 1,
@@ -984,7 +1188,7 @@ for &__ch in __children {
     let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_QUEST => Some(1),
 __parser::Lowering_STAR => Some(2),
 __parser::Lowering_PLUS => Some(3),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 14 => Some(0),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 18 => Some(0),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 1..=3) => 1,
@@ -1034,7 +1238,7 @@ let mut trailing: Option<&'p dbt_antlr_runtime::token::CommonToken<'i>> = None;
 let __positions = dbt_lower_runtime::bind_u64(__children, |&__ch| (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_LPAREN => Some(1),
 __parser::Lowering_RPAREN => Some(2),
 __parser::Lowering_COMMA => Some(3),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 13 => Some(0),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 17 => Some(0),
  _ => None } }).expect("child in alt alphabet"), 0x1u64, 0x20u64, &[0x22u64, 0x34u64, 0x8u64, 0x34u64, 0x20u64, 0x0u64], &[0x0u64, 0x1u64, 0xau64, 0x4u64, 0xau64, 0x1bu64], &[0xau64, 0x1u64, 0x20u64, 0x14u64]);
 for (&__ch, __pos) in __children.iter().zip(__positions.into_iter()) {
     match __pos {
@@ -1083,7 +1287,7 @@ where
     { let __children = dbt_antlr_runtime::tree::NodeInner::as_node(__node).children_slice(); { let mut elems: std::vec::Vec<&'p __parser::Ebnf_elemContextAll<'i, 'p>> = std::vec::Vec::new();
 let mut __pos: usize = 1;
 for &__ch in __children {
-    let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) {  _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 16 => Some(0),
+    let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) {  _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 20 => Some(0),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 0) => 0,
@@ -1134,8 +1338,8 @@ __parser::Lowering_QUEST => Some(5),
 __parser::Lowering_STAR => Some(6),
 __parser::Lowering_PLUS => Some(7),
 __parser::Lowering_UNDERSCORE => Some(8),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 17 => Some(0),
-51 => Some(1),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 21 => Some(0),
+55 => Some(1),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 2..=4) => 2,
@@ -1212,7 +1416,7 @@ for &__ch in __children {
     let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_LPAREN => Some(1),
 __parser::Lowering_RPAREN => Some(2),
 __parser::Lowering_PIPE => Some(3),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 18 => Some(0),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 22 => Some(0),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 0) => 1,
@@ -1265,7 +1469,7 @@ where
     { let __children = dbt_antlr_runtime::tree::NodeInner::as_node(__node).children_slice(); { let mut elems: std::vec::Vec<&'p __parser::Ebnf_elemContextAll<'i, 'p>> = std::vec::Vec::new();
 let mut __pos: usize = 1;
 for &__ch in __children {
-    let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) {  _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 16 => Some(0),
+    let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) {  _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 20 => Some(0),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 0) => 0,
@@ -1308,8 +1512,8 @@ let mut rest: std::vec::Vec<&'p __parser::Typed_closure_paramContextAll<'i, 'p>>
 let mut body: Option<&'p __parser::ExprContextAll<'i, 'p>> = None;
 let __positions = dbt_lower_runtime::bind_u64(__children, |&__ch| (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_COMMA => Some(2),
 __parser::Lowering_PIPE => Some(3),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 19 => Some(0),
-44 => Some(1),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 23 => Some(0),
+48 => Some(1),
  _ => None } }).expect("child in alt alphabet"), 0x1u64, 0x40u64, &[0x2u64, 0x34u64, 0x8u64, 0x34u64, 0x20u64, 0x40u64, 0x0u64], &[0x0u64, 0x1u64, 0xau64, 0x4u64, 0xau64, 0x1au64, 0x20u64], &[0x40u64, 0xau64, 0x14u64, 0x21u64]);
 for (&__ch, __pos) in __children.iter().zip(__positions.into_iter()) {
     match __pos {
@@ -1355,8 +1559,8 @@ let mut right: Option<&'p __parser::Coalesce_exprContextAll<'i, 'p>> = None;
 let mut __pos: usize = 3;
 for &__ch in __children {
     let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_QUEST_QUEST => Some(2),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 20 => Some(0),
-21 => Some(1),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 24 => Some(0),
+25 => Some(1),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 2) => 1,
@@ -1401,7 +1605,7 @@ let mut rest: std::vec::Vec<&'p __parser::And_exprContextAll<'i, 'p>> = std::vec
 let mut __pos: usize = 3;
 for &__ch in __children {
     let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_OR_OR => Some(1),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 22 => Some(0),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 26 => Some(0),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 1) => 1,
@@ -1447,7 +1651,7 @@ let mut rest: std::vec::Vec<&'p __parser::Eq_exprContextAll<'i, 'p>> = std::vec:
 let mut __pos: usize = 3;
 for &__ch in __children {
     let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_AND_AND => Some(1),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 23 => Some(0),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 27 => Some(0),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 1) => 1,
@@ -1498,7 +1702,7 @@ let mut __pos: usize = 3;
 for &__ch in __children {
     let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_EQ_EQ => Some(1),
 __parser::Lowering_BANG_EQ => Some(2),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 24 => Some(0),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 28 => Some(0),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 1 | 2) => 1,
@@ -1552,7 +1756,7 @@ let mut rest: std::vec::Vec<&'p __parser::Unary_exprContextAll<'i, 'p>> = std::v
 let mut __pos: usize = 3;
 for &__ch in __children {
     let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_PLUS_PLUS => Some(1),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 25 => Some(0),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 29 => Some(0),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 1) => 1,
@@ -1628,8 +1832,8 @@ where
 let mut ops: std::vec::Vec<&'p __parser::Postfix_opContextAll<'i, 'p>> = std::vec::Vec::new();
 let mut __pos: usize = 2;
 for &__ch in __children {
-    let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) {  _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 27 => Some(0),
-28 => Some(1),
+    let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) {  _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 31 => Some(0),
+32 => Some(1),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 0) => 1,
@@ -1677,8 +1881,8 @@ for &__ch in __children {
     let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_LPAREN => Some(2),
 __parser::Lowering_RPAREN => Some(3),
 __parser::Lowering_DOT => Some(4),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 40 => Some(0),
-51 => Some(1),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 44 => Some(0),
+55 => Some(1),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 1) => 1,
@@ -1735,8 +1939,8 @@ let __positions = dbt_lower_runtime::bind_u64(__children, |&__ch| (if let Some(_
 __parser::Lowering_LBRACE => Some(3),
 __parser::Lowering_RBRACE => Some(4),
 __parser::Lowering_COMMA => Some(5),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 30 => Some(0),
-46 => Some(1),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 34 => Some(0),
+50 => Some(1),
  _ => None } }).expect("child in alt alphabet"), 0x1u64, 0x80u64, &[0x2u64, 0x4u64, 0x88u64, 0xd0u64, 0x20u64, 0xd0u64, 0x80u64, 0x0u64], &[0x0u64, 0x1u64, 0x2u64, 0x4u64, 0x28u64, 0x10u64, 0x28u64, 0x6cu64], &[0x2u64, 0x28u64, 0x1u64, 0x4u64, 0x80u64, 0x50u64]);
 for (&__ch, __pos) in __children.iter().zip(__positions.into_iter()) {
     match __pos {
@@ -1759,9 +1963,9 @@ let __positions = dbt_lower_runtime::bind_u64(__children, |&__ch| (if let Some(_
 __parser::Lowering_LPAREN => Some(4),
 __parser::Lowering_RPAREN => Some(5),
 __parser::Lowering_COMMA => Some(6),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 19 => Some(0),
-41 => Some(1),
-51 => Some(2),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 23 => Some(0),
+45 => Some(1),
+55 => Some(2),
  _ => None } }).expect("child in alt alphabet"), 0x1u64, 0x80u64, &[0x2u64, 0x4u64, 0x8u64, 0xd0u64, 0x20u64, 0xd0u64, 0x80u64, 0x0u64], &[0x0u64, 0x1u64, 0x2u64, 0x4u64, 0x28u64, 0x10u64, 0x28u64, 0x68u64], &[0x8u64, 0x20u64, 0x2u64, 0x1u64, 0x4u64, 0x80u64, 0x50u64]);
 for (&__ch, __pos) in __children.iter().zip(__positions.into_iter()) {
     match __pos {
@@ -1781,7 +1985,7 @@ for &__ch in __children {
 __parser::Lowering_LPAREN => Some(2),
 __parser::Lowering_RPAREN => Some(3),
 __parser::Lowering_BANG => Some(4),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 40 => Some(0),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 44 => Some(0),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 4) => 1,
@@ -1813,7 +2017,7 @@ let mut __pos: usize = 3;
 for &__ch in __children {
     let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_LBRACKET => Some(1),
 __parser::Lowering_RBRACKET => Some(2),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 40 => Some(0),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 44 => Some(0),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 0) => 1,
@@ -1834,7 +2038,7 @@ let mut trailing: Option<&'p dbt_antlr_runtime::token::CommonToken<'i>> = None;
 let __positions = dbt_lower_runtime::bind_u64(__children, |&__ch| (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_LPAREN => Some(1),
 __parser::Lowering_RPAREN => Some(2),
 __parser::Lowering_COMMA => Some(3),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 19 => Some(0),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 23 => Some(0),
  _ => None } }).expect("child in alt alphabet"), 0x1u64, 0x20u64, &[0x22u64, 0x34u64, 0x8u64, 0x34u64, 0x20u64, 0x0u64], &[0x0u64, 0x1u64, 0xau64, 0x4u64, 0xau64, 0x1bu64], &[0xau64, 0x1u64, 0x20u64, 0x14u64]);
 for (&__ch, __pos) in __children.iter().zip(__positions.into_iter()) {
     match __pos {
@@ -1860,8 +2064,8 @@ let mut __pos: usize = 4;
 for &__ch in __children {
     let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_LBRACE => Some(2),
 __parser::Lowering_RBRACE => Some(3),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 42 => Some(0),
-52 => Some(1),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 46 => Some(0),
+56 => Some(1),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 2) => 1,
@@ -1885,8 +2089,8 @@ let mut __pos: usize = 4;
 for &__ch in __children {
     let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_LPAREN => Some(2),
 __parser::Lowering_RPAREN => Some(3),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 40 => Some(0),
-52 => Some(1),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 44 => Some(0),
+56 => Some(1),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 2) => 1,
@@ -1941,9 +2145,9 @@ for &__ch in __children {
 __parser::Lowering_ELSE => Some(4),
 __parser::Lowering_LBRACE => Some(5),
 __parser::Lowering_RBRACE => Some(6),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 29 => Some(0),
-30 => Some(1),
-38 => Some(2),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 33 => Some(0),
+34 => Some(1),
+42 => Some(2),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 1) => 1,
@@ -1999,8 +2203,8 @@ let mut right: Option<&'p __parser::Cond_exprContextAll<'i, 'p>> = None;
 let mut __pos: usize = 3;
 for &__ch in __children {
     let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_QUEST_QUEST => Some(2),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 30 => Some(0),
-31 => Some(1),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 34 => Some(0),
+35 => Some(1),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 2) => 1,
@@ -2045,7 +2249,7 @@ let mut rest: std::vec::Vec<&'p __parser::Cond_and_exprContextAll<'i, 'p>> = std
 let mut __pos: usize = 3;
 for &__ch in __children {
     let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_OR_OR => Some(1),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 32 => Some(0),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 36 => Some(0),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 1) => 1,
@@ -2091,7 +2295,7 @@ let mut rest: std::vec::Vec<&'p __parser::Cond_eq_exprContextAll<'i, 'p>> = std:
 let mut __pos: usize = 3;
 for &__ch in __children {
     let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_AND_AND => Some(1),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 33 => Some(0),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 37 => Some(0),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 1) => 1,
@@ -2142,7 +2346,7 @@ let mut __pos: usize = 3;
 for &__ch in __children {
     let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_EQ_EQ => Some(1),
 __parser::Lowering_BANG_EQ => Some(2),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 34 => Some(0),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 38 => Some(0),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 1 | 2) => 1,
@@ -2196,7 +2400,7 @@ let mut rest: std::vec::Vec<&'p __parser::Cond_unary_exprContextAll<'i, 'p>> = s
 let mut __pos: usize = 3;
 for &__ch in __children {
     let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_PLUS_PLUS => Some(1),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 35 => Some(0),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 39 => Some(0),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 1) => 1,
@@ -2272,8 +2476,8 @@ where
 let mut ops: std::vec::Vec<&'p __parser::Postfix_opContextAll<'i, 'p>> = std::vec::Vec::new();
 let mut __pos: usize = 2;
 for &__ch in __children {
-    let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) {  _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 27 => Some(0),
-37 => Some(1),
+    let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) {  _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 31 => Some(0),
+41 => Some(1),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 0) => 1,
@@ -2323,9 +2527,9 @@ let __positions = dbt_lower_runtime::bind_u64(__children, |&__ch| (if let Some(_
 __parser::Lowering_LPAREN => Some(4),
 __parser::Lowering_RPAREN => Some(5),
 __parser::Lowering_COMMA => Some(6),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 19 => Some(0),
-41 => Some(1),
-51 => Some(2),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 23 => Some(0),
+45 => Some(1),
+55 => Some(2),
  _ => None } }).expect("child in alt alphabet"), 0x1u64, 0x80u64, &[0x2u64, 0x4u64, 0x8u64, 0xd0u64, 0x20u64, 0xd0u64, 0x80u64, 0x0u64], &[0x0u64, 0x1u64, 0x2u64, 0x4u64, 0x28u64, 0x10u64, 0x28u64, 0x68u64], &[0x8u64, 0x20u64, 0x2u64, 0x1u64, 0x4u64, 0x80u64, 0x50u64]);
 for (&__ch, __pos) in __children.iter().zip(__positions.into_iter()) {
     match __pos {
@@ -2345,7 +2549,7 @@ for &__ch in __children {
 __parser::Lowering_LPAREN => Some(2),
 __parser::Lowering_RPAREN => Some(3),
 __parser::Lowering_BANG => Some(4),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 40 => Some(0),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 44 => Some(0),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 4) => 1,
@@ -2377,7 +2581,7 @@ let mut __pos: usize = 3;
 for &__ch in __children {
     let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_LBRACKET => Some(1),
 __parser::Lowering_RBRACKET => Some(2),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 40 => Some(0),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 44 => Some(0),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 0) => 1,
@@ -2398,7 +2602,7 @@ let mut trailing: Option<&'p dbt_antlr_runtime::token::CommonToken<'i>> = None;
 let __positions = dbt_lower_runtime::bind_u64(__children, |&__ch| (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_LPAREN => Some(1),
 __parser::Lowering_RPAREN => Some(2),
 __parser::Lowering_COMMA => Some(3),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 19 => Some(0),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 23 => Some(0),
  _ => None } }).expect("child in alt alphabet"), 0x1u64, 0x20u64, &[0x22u64, 0x34u64, 0x8u64, 0x34u64, 0x20u64, 0x0u64], &[0x0u64, 0x1u64, 0xau64, 0x4u64, 0xau64, 0x1bu64], &[0xau64, 0x1u64, 0x20u64, 0x14u64]);
 for (&__ch, __pos) in __children.iter().zip(__positions.into_iter()) {
     match __pos {
@@ -2422,8 +2626,8 @@ let mut __pos: usize = 4;
 for &__ch in __children {
     let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_LPAREN => Some(2),
 __parser::Lowering_RPAREN => Some(3),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 40 => Some(0),
-52 => Some(1),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 44 => Some(0),
+56 => Some(1),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 2) => 1,
@@ -2473,8 +2677,8 @@ where
 let mut tail: Option<&'p __parser::ExprContextAll<'i, 'p>> = None;
 let mut __pos: usize = 2;
 for &__ch in __children {
-    let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) {  _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 19 => Some(0),
-39 => Some(1),
+    let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) {  _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 23 => Some(0),
+43 => Some(1),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 1) => 0,
@@ -2524,9 +2728,9 @@ for &__ch in __children {
 __parser::Lowering_SEMI => Some(4),
 __parser::Lowering_COLON => Some(5),
 __parser::Lowering_EQ => Some(6),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 13 => Some(0),
-19 => Some(1),
-45 => Some(2),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 17 => Some(0),
+23 => Some(1),
+49 => Some(2),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 2) => 1,
@@ -2576,7 +2780,7 @@ where
     { let __children = dbt_antlr_runtime::tree::NodeInner::as_node(__node).children_slice(); { let mut first: Option<&'p __parser::ExprContextAll<'i, 'p>> = None;
 let mut rest: std::vec::Vec<&'p __parser::ExprContextAll<'i, 'p>> = std::vec::Vec::new();
 let __positions = dbt_lower_runtime::bind_u64(__children, |&__ch| (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_COMMA => Some(1),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 19 => Some(0),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 23 => Some(0),
  _ => None } }).expect("child in alt alphabet"), 0x1u64, 0xdu64, &[0xau64, 0x4u64, 0xau64, 0x0u64], &[0x0u64, 0x5u64, 0x2u64, 0x5u64], &[0x5u64, 0xau64]);
 for (&__ch, __pos) in __children.iter().zip(__positions.into_iter()) {
     match __pos {
@@ -2644,7 +2848,7 @@ let mut __pos: usize = 3;
 for &__ch in __children {
     let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_DOT_DOT => Some(1),
 __parser::Lowering_COMMA => Some(2),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 19 => Some(0),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 23 => Some(0),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 0) => 1,
@@ -2664,8 +2868,8 @@ let mut rest: std::vec::Vec<&'p __parser::Field_initContextAll<'i, 'p>> = std::v
 let mut rest_base: Option<&'p __parser::ExprContextAll<'i, 'p>> = None;
 let __positions = dbt_lower_runtime::bind_u64(__children, |&__ch| (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_DOT_DOT => Some(2),
 __parser::Lowering_COMMA => Some(3),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 19 => Some(0),
-43 => Some(1),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 23 => Some(0),
+47 => Some(1),
  _ => None } }).expect("child in alt alphabet"), 0x1u64, 0x65u64, &[0x4au64, 0x4u64, 0x4au64, 0x10u64, 0x20u64, 0x40u64, 0x0u64], &[0x0u64, 0x5u64, 0x2u64, 0x5u64, 0x8u64, 0x10u64, 0x25u64], &[0x20u64, 0x5u64, 0x10u64, 0x4au64]);
 for (&__ch, __pos) in __children.iter().zip(__positions.into_iter()) {
     match __pos {
@@ -2740,8 +2944,8 @@ let mut ty: Option<&'p __parser::Type_refContextAll<'i, 'p>> = None;
 let mut __pos: usize = 3;
 for &__ch in __children {
     let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_COLON => Some(2),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 13 => Some(0),
-45 => Some(1),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 17 => Some(0),
+49 => Some(1),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 2) => 1,
@@ -2788,7 +2992,7 @@ let mut rest: std::vec::Vec<&'p __parser::Closure_paramContextAll<'i, 'p>> = std
 let __positions = dbt_lower_runtime::bind_u64(__children, |&__ch| (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_LPAREN => Some(1),
 __parser::Lowering_RPAREN => Some(2),
 __parser::Lowering_COMMA => Some(3),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 45 => Some(0),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 49 => Some(0),
  _ => None } }).expect("child in alt alphabet"), 0x1u64, 0x20u64, &[0x2u64, 0x34u64, 0x8u64, 0x34u64, 0x20u64, 0x0u64], &[0x0u64, 0x1u64, 0xau64, 0x4u64, 0xau64, 0x1au64], &[0xau64, 0x1u64, 0x20u64, 0x14u64]);
 for (&__ch, __pos) in __children.iter().zip(__positions.into_iter()) {
     match __pos {
@@ -2834,8 +3038,8 @@ let mut __pos: usize = 5;
 for &__ch in __children {
     let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_FAT_ARROW => Some(2),
 __parser::Lowering_PIPE => Some(3),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 19 => Some(0),
-48 => Some(1),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 23 => Some(0),
+52 => Some(1),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 3) => 1,
@@ -2886,7 +3090,7 @@ let mut rest: std::vec::Vec<&'p __parser::Match_pat_atomContextAll<'i, 'p>> = st
 let mut __pos: usize = 3;
 for &__ch in __children {
     let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_PIPE => Some(1),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 48 => Some(0),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 52 => Some(0),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 1) => 1,
@@ -2935,8 +3139,8 @@ for &__ch in __children {
     let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_LPAREN => Some(2),
 __parser::Lowering_RPAREN => Some(3),
 __parser::Lowering_HASH => Some(4),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 15 => Some(0),
-51 => Some(1),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 19 => Some(0),
+55 => Some(1),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 1) => 1,
@@ -2963,8 +3167,8 @@ let mut __pos: usize = 4;
 for &__ch in __children {
     let __sym: usize = (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_LBRACE => Some(2),
 __parser::Lowering_RBRACE => Some(3),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 49 => Some(0),
-51 => Some(1),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 53 => Some(0),
+55 => Some(1),
  _ => None } }).expect("child in alt alphabet");
     __pos = match (__pos, __sym) {
         (0, 2) => 1,
@@ -2987,7 +3191,7 @@ let mut rest: std::vec::Vec<&'p __parser::Match_patContextAll<'i, 'p>> = std::ve
 let __positions = dbt_lower_runtime::bind_u64(__children, |&__ch| (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_LBRACKET => Some(1),
 __parser::Lowering_RBRACKET => Some(2),
 __parser::Lowering_COMMA => Some(3),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 47 => Some(0),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 51 => Some(0),
  _ => None } }).expect("child in alt alphabet"), 0x1u64, 0x20u64, &[0x22u64, 0x34u64, 0x8u64, 0x34u64, 0x20u64, 0x0u64], &[0x0u64, 0x1u64, 0xau64, 0x4u64, 0xau64, 0x1bu64], &[0xau64, 0x1u64, 0x20u64, 0x14u64]);
 for (&__ch, __pos) in __children.iter().zip(__positions.into_iter()) {
     match __pos {
@@ -3003,7 +3207,7 @@ let mut rest: std::vec::Vec<&'p __parser::Match_patContextAll<'i, 'p>> = std::ve
 let __positions = dbt_lower_runtime::bind_u64(__children, |&__ch| (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_LPAREN => Some(1),
 __parser::Lowering_RPAREN => Some(2),
 __parser::Lowering_COMMA => Some(3),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 47 => Some(0),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 51 => Some(0),
  _ => None } }).expect("child in alt alphabet"), 0x1u64, 0x80u64, &[0x2u64, 0x4u64, 0x88u64, 0xd0u64, 0x20u64, 0xd0u64, 0x80u64, 0x0u64], &[0x0u64, 0x1u64, 0x2u64, 0x4u64, 0x28u64, 0x10u64, 0x28u64, 0x6cu64], &[0x2au64, 0x1u64, 0x80u64, 0x54u64]);
 for (&__ch, __pos) in __children.iter().zip(__positions.into_iter()) {
     match __pos {
@@ -3070,7 +3274,7 @@ let mut rest: std::vec::Vec<&'p __parser::Field_patContextAll<'i, 'p>> = std::ve
 let mut dot: Option<()> = None;
 let __positions = dbt_lower_runtime::bind_u64(__children, |&__ch| (if let Some(__term) = __ch.as_terminal_node() { match dbt_antlr_runtime::token::Token::get_token_type(__term.symbol) { __parser::Lowering_DOT_DOT => Some(1),
 __parser::Lowering_COMMA => Some(2),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 50 => Some(0),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 54 => Some(0),
  _ => None } }).expect("child in alt alphabet"), 0x1u64, 0x35u64, &[0x2au64, 0x4u64, 0x2au64, 0x10u64, 0x20u64, 0x0u64], &[0x0u64, 0x5u64, 0x2u64, 0x5u64, 0x8u64, 0x15u64], &[0x5u64, 0x10u64, 0x2au64]);
 for (&__ch, __pos) in __children.iter().zip(__positions.into_iter()) {
     match __pos {
@@ -3152,7 +3356,7 @@ __parser::Lowering_IF => Some(4),
 __parser::Lowering_ELSE => Some(5),
 __parser::Lowering_TRUE => Some(6),
 __parser::Lowering_FALSE => Some(7),
- _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 52 => Some(0),
+ _ => None } } else { match dbt_antlr_runtime::rule_context::RuleContext::get_rule_index(__ch) { 56 => Some(0),
  _ => None } }).expect("child in rule alphabet");
             __state = match (__state, __sym) {
             (0, 0) => 1,
