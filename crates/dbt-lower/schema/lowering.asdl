@@ -31,7 +31,13 @@ module Lowering
 
   param = (identifier name, type_ref ty, span span)
 
-  produces_attr = (identifier* ctors, span span)
+  produces_attr = (produces_item* items, span span)
+
+  produces_item = ProducesCtor(identifier? type_name, identifier name,
+                               bool has_fields, identifier* fields)
+                | ProducesWildcardFields(identifier type_name,
+                                         identifier* fields)
+                attributes (span span)
 
   rule_body = Inline(ebnf_elem* pattern, expr body)
             | Arms(rule_arm* arms)

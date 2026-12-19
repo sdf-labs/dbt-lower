@@ -35,11 +35,23 @@ pub struct CompileOutput {
     pub input_paths: Vec<PathBuf>,
 }
 
+/// Successful result of extracting the static ASDL footprint of a `.lower` specification.
+#[derive(Debug)]
+pub struct FootprintOutput {
+    /// Static ASDL constructor and populated-field footprint.
+    pub footprint: AsdlFootprint,
+    /// Non-fatal warnings collected during checking.
+    pub warnings: Vec<CompilerDiagnostic>,
+    /// All canonical input files read (for `cargo:rerun-if-changed`).
+    pub input_paths: Vec<PathBuf>,
+}
+
 /// Builder configuring `.lower` checking and Rust code generation (including `build.rs` use).
 #[derive(Clone, Debug)]
 pub struct Config {
     spec_path: PathBuf,
     out_file: Option<PathBuf>,
+    footprint_file: Option<PathBuf>,
     parser_mod: String,
     asdl_mod: String,
     grammar_path: Option<PathBuf>,
@@ -55,6 +67,7 @@ impl Config {
         Self {
             spec_path: spec_path.into(),
             out_file: None,
+            footprint_file: None,
             parser_mod: "super::parser".to_owned(),
             asdl_mod: "super::ast::arena".to_owned(),
             grammar_path: None,
@@ -68,6 +81,14 @@ impl Config {
     #[must_use]
     pub fn out_file(mut self, path: impl Into<PathBuf>) -> Self {
         self.out_file = Some(path.into());
+        self
+    }
+
+    /// Sets an optional output JSON path for the static [`AsdlFootprint`] written during
+    /// [`Config::generate`].
+    #[must_use]
+    pub fn footprint_file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.footprint_file = Some(path.into());
         self
     }
 
@@ -168,35 +189,15 @@ impl Config {
 
     /// Compiles the specification and writes the generated Rust file to [`Config::out_file`].
     ///
+    /// When [`Config::footprint_file`] is set, also writes the checked [`AsdlFootprint`] as
+    /// deterministic pretty JSON in the same compilation pass.
+    ///
     /// When [`Config::emit_rerun_if_changed`] is enabled, prints `cargo:rerun-if-changed=...`
     /// directives for the `.lower` spec, `.g4` parser/lexer files, and `.asdl` schema.
     pub fn generate(&self) -> Result<CompileOutput, CompileError> {
         let out_file = self.out_file.as_ref().ok_or_else(|| CompileError::Emit {
             message: "Config::out_file must be set before calling Config::generate".to_owned(),
         })?;
-        let out = self.compile()?;
-        if let Some(parent) = out_file.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent).map_err(|source| CompileError::Io {
-                path: parent.display().to_string(),
-                source,
-            })?;
-        }
-        std::fs::write(out_file, &out.rust_code).map_err(|source| CompileError::Io {
-            path: out_file.display().to_string(),
-            source,
-        })?;
-        if self.emit_rerun_if_changed {
-            for path in &out.input_paths {
-                println!("cargo:rerun-if-changed={}", path.display());
-            }
-        }
-        Ok(out)
-    }
-
-    /// Parses and checks the specification and returns its static ASDL output footprint.
-    pub fn footprint(&self) -> Result<AsdlFootprint, CompileError> {
         let (source_name, src, base_dir) = self.read_spec_file()?;
         let checked = check_inner(
             &source_name,
@@ -206,7 +207,74 @@ impl Config {
             self.asdl_path.as_deref(),
             &self.library_dirs,
         )?;
-        Ok(extract_footprint(&checked.typed, &checked.schemas))
+        let spec_file_name = self
+            .spec_path
+            .file_name()
+            .map_or_else(|| source_name.clone(), |f| f.to_string_lossy().into_owned());
+        let emit_opts = EmitOptions {
+            spec_file_name,
+            parser_mod: self.parser_mod.clone(),
+            asdl_mod: self.asdl_mod.clone(),
+        };
+        let ir = build_ir(&checked.typed, &checked.schemas, &checked.projected);
+        let rust_code = emit_rust(&ir, &checked.schemas, &checked.projected, &emit_opts)?;
+
+        write_output_file(out_file, &rust_code)?;
+        if let Some(footprint_file) = &self.footprint_file {
+            let footprint = extract_footprint(&checked.typed, &checked.schemas);
+            let json = format!("{}\n", footprint.to_json_pretty());
+            write_output_file(footprint_file, &json)?;
+        }
+
+        let mut input_paths = checked.input_paths;
+        self.prepend_canonical_spec(&mut input_paths);
+        if self.emit_rerun_if_changed {
+            for path in &input_paths {
+                println!("cargo:rerun-if-changed={}", path.display());
+            }
+        }
+        Ok(CompileOutput {
+            rust_code,
+            warnings: checked.warnings,
+            input_paths,
+        })
+    }
+
+    /// Parses and checks the specification and returns its static ASDL output footprint.
+    ///
+    /// When [`Config::emit_rerun_if_changed`] is enabled, prints `cargo:rerun-if-changed=...`
+    /// directives for the `.lower` spec, `.g4` parser/lexer files, and `.asdl` schema.
+    pub fn footprint(&self) -> Result<FootprintOutput, CompileError> {
+        let (source_name, src, base_dir) = self.read_spec_file()?;
+        let checked = check_inner(
+            &source_name,
+            &src,
+            &base_dir,
+            self.grammar_path.as_deref(),
+            self.asdl_path.as_deref(),
+            &self.library_dirs,
+        )?;
+        let footprint = extract_footprint(&checked.typed, &checked.schemas);
+        let mut input_paths = checked.input_paths;
+        self.prepend_canonical_spec(&mut input_paths);
+        if self.emit_rerun_if_changed {
+            for path in &input_paths {
+                println!("cargo:rerun-if-changed={}", path.display());
+            }
+        }
+        Ok(FootprintOutput {
+            footprint,
+            warnings: checked.warnings,
+            input_paths,
+        })
+    }
+
+    fn prepend_canonical_spec(&self, input_paths: &mut Vec<PathBuf>) {
+        let canonical_spec =
+            std::fs::canonicalize(&self.spec_path).unwrap_or_else(|_| self.spec_path.clone());
+        if !input_paths.contains(&canonical_spec) {
+            input_paths.insert(0, canonical_spec);
+        }
     }
 
     fn read_spec_file(&self) -> Result<(String, String, PathBuf), CompileError> {
@@ -272,10 +340,30 @@ pub fn footprint_str(
     source_name: impl Into<String>,
     src: &str,
     base_dir: &Path,
-) -> Result<AsdlFootprint, CompileError> {
+) -> Result<FootprintOutput, CompileError> {
     let source_name = source_name.into();
     let checked = check_inner(&source_name, src, base_dir, None, None, &[])?;
-    Ok(extract_footprint(&checked.typed, &checked.schemas))
+    let footprint = extract_footprint(&checked.typed, &checked.schemas);
+    Ok(FootprintOutput {
+        footprint,
+        warnings: checked.warnings,
+        input_paths: checked.input_paths,
+    })
+}
+
+fn write_output_file(path: &Path, contents: &str) -> Result<(), CompileError> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|source| CompileError::Io {
+            path: parent.display().to_string(),
+            source,
+        })?;
+    }
+    std::fs::write(path, contents).map_err(|source| CompileError::Io {
+        path: path.display().to_string(),
+        source,
+    })
 }
 
 struct CheckedSpec {

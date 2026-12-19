@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use dbt_antlr_codegen::inspect::{ElementKind, Quantifier as G4Quant};
 
-use crate::ast::owned::{Decl, ProducesAttr, RuleBody, Spec, TokenPat, TypeRef};
+use crate::ast::owned::{Decl, ProducesAttr, ProducesItem, RuleBody, Spec, TokenPat, TypeRef};
 use crate::ast::{Quantifier as AstQuant, Span};
 use crate::diag::DiagCollector;
 use crate::projection::ProjectedCst;
@@ -18,8 +18,9 @@ use crate::schemas::{CtorTarget, GrammarSchema, SchemaEnv};
 use self::ebnf::{align_rule_arm, describe_g4_elem, is_single_token_alt, single_token_alt_ids};
 use self::expr::{DeclIndex, ExprChecker, LocalFnSig, RuleSig, is_unsupported_expr};
 use self::types::{
-    BuiltinTy, ExternFnId, LocalFnId, ProducesSpec, RuleId, Ty, TypedExternFn, TypedLocalFn,
-    TypedRule, TypedRuleArm, TypedRuleKind, TypedSpec, TypedTokenMapArm, TypedTokenPat, UnwrapAlt,
+    BuiltinTy, ExternFnId, LocalFnId, ProducesItemSpec, ProducesSpec, RuleId, Ty, TypedExternFn,
+    TypedLocalFn, TypedRule, TypedRuleArm, TypedRuleKind, TypedSpec, TypedTokenMapArm,
+    TypedTokenPat, UnwrapAlt,
 };
 
 struct PendingRule<'a> {
@@ -155,7 +156,7 @@ fn collect_declarations<'a>(
                 }
                 let params = resolve_params(&ef.params, schemas, diags);
                 let (ret_ty, fallible) = resolve_ret_type_ref(&ef.ret, schemas, diags);
-                let produces = resolve_produces(ef.produces.as_ref(), &ret_ty, schemas, diags);
+                let produces = resolve_produces(ef.produces.as_deref(), &ret_ty, schemas, diags);
                 let id = ExternFnId(extern_fns.len());
                 extern_by_name.insert(name.clone(), id);
                 extern_fns.push(TypedExternFn {
@@ -212,7 +213,7 @@ fn collect_declarations<'a>(
                 };
                 let params = resolve_params(&er.params, schemas, diags);
                 let (ret_ty, declared_fallible) = resolve_ret_type_ref(&er.ret, schemas, diags);
-                let produces = resolve_produces(er.produces.as_ref(), &ret_ty, schemas, diags);
+                let produces = resolve_produces(er.produces.as_deref(), &ret_ty, schemas, diags);
                 let id = RuleId(pending.len());
                 register_rule_sig(
                     id,
@@ -449,81 +450,396 @@ fn resolve_produces(
         );
         return None;
     }
-    if asdl_types.len() > 1 {
-        let names: Vec<&str> = asdl_types.iter().map(String::as_str).collect();
-        diags.error(
-            "dbt_lower::E143",
-            attr.span,
-            format!(
-                "`#[produces(...)]` requires a single ASDL return type, found `{}`",
-                names.join("`, `")
-            ),
-            "multiple ASDL return types",
-        );
-        return None;
-    }
-    let type_name = asdl_types.iter().next().expect("checked len 1").clone();
-    let info = schemas.asdl.type_info(&type_name)?;
-    if info.kind == dbt_asdl::codegen::rust::InfoKind::Product {
-        diags.error(
-            "dbt_lower::E143",
-            attr.span,
-            format!(
-                "`#[produces(...)]` requires an ASDL sum return type, but `{type_name}` is a product type"
-            ),
-            "product return type",
-        );
-        return None;
-    }
-    let mut targets: Vec<CtorTarget> = Vec::new();
-    for ident in &attr.ctors {
-        let name = ident.as_str();
-        let resolved = schemas.asdl.resolve_ctor(name, Some(&type_name));
-        let target = match resolved.as_slice() {
-            [] => {
-                let available: Vec<&str> = info
-                    .constructors
-                    .iter()
-                    .map(|ctor| ctor.name.as_str())
-                    .collect();
-                let diag = diags.error(
-                    "dbt_lower::E143",
-                    attr.span,
-                    format!(
-                        "unknown constructor `{name}` in `#[produces(...)]` for ASDL type `{type_name}`"
-                    ),
-                    "unknown constructor",
-                );
-                diag.with_help(format!("expected one of: {}", available.join(", ")));
-                continue;
+
+    let mut items = Vec::with_capacity(attr.items.len());
+    let mut had_error = false;
+    for item in &attr.items {
+        match item {
+            ProducesItem::ProducesCtor(pc) => {
+                if let Some(resolved) = resolve_produces_ctor(pc, &asdl_types, schemas, diags) {
+                    items.push(resolved);
+                } else {
+                    had_error = true;
+                }
             }
-            [target] => target.clone(),
-            _ => {
-                diags.error(
-                    "dbt_lower::E143",
-                    attr.span,
-                    format!(
-                        "constructor `{name}` is ambiguous in `#[produces(...)]` for ASDL type `{type_name}`"
-                    ),
-                    "ambiguous constructor",
-                );
-                continue;
+            ProducesItem::ProducesWildcardFields(pw) => {
+                if let Some(resolved) = resolve_produces_wildcard(pw, schemas, diags) {
+                    items.push(resolved);
+                } else {
+                    had_error = true;
+                }
             }
-        };
-        if !targets.iter().any(|existing| {
-            existing.type_name == target.type_name && existing.ctor_index == target.ctor_index
-        }) {
-            targets.push(target);
         }
     }
-    if targets.is_empty() {
+
+    if had_error {
         None
     } else {
         Some(ProducesSpec {
-            targets,
+            items,
             span: attr.span,
         })
     }
+}
+
+fn resolve_produces_ctor(
+    pc: &crate::ast::owned::produces_item::ProducesCtor,
+    ret_asdl_types: &BTreeSet<String>,
+    schemas: &SchemaEnv,
+    diags: &mut DiagCollector,
+) -> Option<ProducesItemSpec> {
+    let target = match pc.type_name {
+        Some(ty_ident) => resolve_qualified_produces_ctor(
+            ty_ident.as_str(),
+            pc.name.as_str(),
+            pc.span,
+            schemas,
+            diags,
+        )?,
+        None => resolve_unqualified_produces_ctor(
+            pc.name.as_str(),
+            pc.span,
+            ret_asdl_types,
+            schemas,
+            diags,
+        )?,
+    };
+
+    if !pc.has_fields {
+        return Some(ProducesItemSpec::Ctor {
+            target,
+            fields: None,
+        });
+    }
+
+    let all_fields = schemas.asdl.fields_of(&target);
+    let mut selected = BTreeSet::new();
+    let mut had_error = false;
+    for field_ident in &pc.fields {
+        let fname = field_ident.as_str();
+        let exists = all_fields
+            .iter()
+            .any(|field| field.name.as_deref() == Some(fname));
+        if !exists {
+            had_error = true;
+            let ctor_label = format_ctor_target(&target, schemas);
+            let available: Vec<&str> = all_fields
+                .iter()
+                .filter_map(|field| {
+                    let name = field.name.as_deref()?;
+                    if schemas.asdl.has_span_type && name == "span" && field.ty == "span" {
+                        None
+                    } else {
+                        Some(name)
+                    }
+                })
+                .collect();
+            let diag = diags.error(
+                "dbt_lower::E143",
+                pc.span,
+                format!("unknown field `{fname}` on `{ctor_label}` in `#[produces(...)]`"),
+                "unknown field",
+            );
+            if available.is_empty() {
+                diag.with_help(format!("`{ctor_label}` declares no non-span fields"));
+            } else {
+                diag.with_help(format!("available fields: {}", available.join(", ")));
+            }
+            continue;
+        }
+        selected.insert(fname.to_owned());
+    }
+
+    if had_error {
+        None
+    } else {
+        Some(ProducesItemSpec::Ctor {
+            target,
+            fields: Some(selected),
+        })
+    }
+}
+
+fn resolve_qualified_produces_ctor(
+    type_name: &str,
+    ctor_name: &str,
+    span: Span,
+    schemas: &SchemaEnv,
+    diags: &mut DiagCollector,
+) -> Option<CtorTarget> {
+    let Some(info) = schemas.asdl.type_info(type_name) else {
+        diags.error(
+            "dbt_lower::E143",
+            span,
+            format!("unknown ASDL type `{type_name}` in `#[produces(...)]`"),
+            "unknown ASDL type",
+        );
+        return None;
+    };
+    if info.kind == dbt_asdl::codegen::rust::InfoKind::Product {
+        let diag = diags.error(
+            "dbt_lower::E143",
+            span,
+            format!("ASDL type `{type_name}` is a product type in `#[produces(...)]`"),
+            "product type cannot be qualified with `::`",
+        );
+        diag.with_help(format!(
+            "write `{type_name}` or `{type_name}(...)` without `::`"
+        ));
+        return None;
+    }
+    let resolved = schemas.asdl.resolve_ctor(ctor_name, Some(type_name));
+    match resolved.as_slice() {
+        [] => {
+            let available: Vec<&str> = info
+                .constructors
+                .iter()
+                .map(|ctor| ctor.name.as_str())
+                .collect();
+            let diag = diags.error(
+                "dbt_lower::E143",
+                span,
+                format!(
+                    "unknown constructor `{ctor_name}` in `#[produces(...)]` for ASDL type `{type_name}`"
+                ),
+                "unknown constructor",
+            );
+            diag.with_help(format!("expected one of: {}", available.join(", ")));
+            None
+        }
+        [target] => Some(target.clone()),
+        _ => {
+            diags.error(
+                "dbt_lower::E143",
+                span,
+                format!(
+                    "constructor `{ctor_name}` is ambiguous in `#[produces(...)]` for ASDL type `{type_name}`"
+                ),
+                "ambiguous constructor",
+            );
+            None
+        }
+    }
+}
+
+fn resolve_unqualified_produces_ctor(
+    name: &str,
+    span: Span,
+    ret_asdl_types: &BTreeSet<String>,
+    schemas: &SchemaEnv,
+    diags: &mut DiagCollector,
+) -> Option<CtorTarget> {
+    let mut ret_candidates: Vec<CtorTarget> = Vec::new();
+    for ty_name in ret_asdl_types {
+        let Some(info) = schemas.asdl.type_info(ty_name) else {
+            continue;
+        };
+        if info.kind == dbt_asdl::codegen::rust::InfoKind::Product {
+            if name == ty_name || name == info.rust {
+                push_unique_target(
+                    &mut ret_candidates,
+                    CtorTarget {
+                        type_name: ty_name.clone(),
+                        ctor_index: None,
+                    },
+                );
+            }
+        } else {
+            for target in schemas.asdl.resolve_ctor(name, Some(ty_name)) {
+                push_unique_target(&mut ret_candidates, target);
+            }
+        }
+    }
+    if ret_candidates.len() == 1 {
+        return ret_candidates.pop();
+    }
+    if ret_candidates.len() > 1 {
+        emit_ambiguous_produces_ctor(name, span, &ret_candidates, schemas, diags);
+        return None;
+    }
+
+    let mut schema_candidates: Vec<CtorTarget> = Vec::new();
+    if let Some(info) = schemas.asdl.type_info(name)
+        && info.kind == dbt_asdl::codegen::rust::InfoKind::Product
+    {
+        push_unique_target(
+            &mut schema_candidates,
+            CtorTarget {
+                type_name: name.to_owned(),
+                ctor_index: None,
+            },
+        );
+    }
+    for target in schemas.asdl.all_ctors(name) {
+        push_unique_target(&mut schema_candidates, target.clone());
+    }
+    if schema_candidates.len() == 1 {
+        return schema_candidates.pop();
+    }
+    if schema_candidates.len() > 1 {
+        emit_ambiguous_produces_ctor(name, span, &schema_candidates, schemas, diags);
+        return None;
+    }
+
+    if let Some(info) = schemas.asdl.type_info(name) {
+        let available: Vec<&str> = info
+            .constructors
+            .iter()
+            .map(|ctor| ctor.name.as_str())
+            .collect();
+        let diag = diags.error(
+            "dbt_lower::E143",
+            span,
+            format!("`{name}` is an ASDL sum type, not a constructor, in `#[produces(...)]`"),
+            "sum type is not a constructor",
+        );
+        diag.with_help(format!(
+            "list specific variants like `{name}::{}` or `{name}::*(field)`",
+            available.first().copied().unwrap_or("Variant")
+        ));
+        return None;
+    }
+
+    let diag = diags.error(
+        "dbt_lower::E143",
+        span,
+        format!("unknown constructor `{name}` in `#[produces(...)]`"),
+        "unknown constructor",
+    );
+    if ret_asdl_types.len() == 1
+        && let Some(ret_name) = ret_asdl_types.iter().next()
+        && let Some(info) = schemas.asdl.type_info(ret_name)
+    {
+        if info.kind == dbt_asdl::codegen::rust::InfoKind::Product {
+            diag.with_help(format!("return type `{ret_name}` is a product type"));
+        } else {
+            let available: Vec<&str> = info
+                .constructors
+                .iter()
+                .map(|ctor| ctor.name.as_str())
+                .collect();
+            diag.with_help(format!(
+                "return type `{ret_name}` constructors: {}",
+                available.join(", ")
+            ));
+        }
+    }
+    None
+}
+
+fn resolve_produces_wildcard(
+    pw: &crate::ast::owned::produces_item::ProducesWildcardFields,
+    schemas: &SchemaEnv,
+    diags: &mut DiagCollector,
+) -> Option<ProducesItemSpec> {
+    let type_name = pw.type_name.as_str();
+    let Some(info) = schemas.asdl.type_info(type_name) else {
+        diags.error(
+            "dbt_lower::E143",
+            pw.span,
+            format!("unknown ASDL type `{type_name}` in `#[produces(...)]`"),
+            "unknown ASDL type",
+        );
+        return None;
+    };
+    if info.kind == dbt_asdl::codegen::rust::InfoKind::Product {
+        let diag = diags.error(
+            "dbt_lower::E143",
+            pw.span,
+            format!(
+                "`{type_name}::*(...)` requires an ASDL sum type, but `{type_name}` is a product type"
+            ),
+            "product type",
+        );
+        diag.with_help(format!("write `{type_name}(...)` instead"));
+        return None;
+    }
+
+    let mut declared_fields: BTreeSet<&str> = BTreeSet::new();
+    let mut non_span_fields: BTreeSet<&str> = BTreeSet::new();
+    for field in info
+        .attributes
+        .iter()
+        .chain(info.constructors.iter().flat_map(|ctor| ctor.fields.iter()))
+    {
+        if let Some(fname) = field.name.as_deref() {
+            declared_fields.insert(fname);
+            if !(schemas.asdl.has_span_type && fname == "span" && field.ty == "span") {
+                non_span_fields.insert(fname);
+            }
+        }
+    }
+
+    let mut selected = BTreeSet::new();
+    let mut had_error = false;
+    for field_ident in &pw.fields {
+        let fname = field_ident.as_str();
+        if !declared_fields.contains(fname) {
+            had_error = true;
+            let diag = diags.error(
+                "dbt_lower::E143",
+                pw.span,
+                format!(
+                    "unknown field `{fname}` on ASDL sum type `{type_name}` in `#[produces(...)]`"
+                ),
+                "unknown field",
+            );
+            if non_span_fields.is_empty() {
+                diag.with_help(format!("ASDL sum type `{type_name}` declares no fields"));
+            } else {
+                let available: Vec<&str> = non_span_fields.iter().copied().collect();
+                diag.with_help(format!("available fields: {}", available.join(", ")));
+            }
+            continue;
+        }
+        selected.insert(fname.to_owned());
+    }
+
+    if had_error {
+        None
+    } else {
+        Some(ProducesItemSpec::WildcardFields {
+            type_name: type_name.to_owned(),
+            fields: selected,
+        })
+    }
+}
+
+fn push_unique_target(out: &mut Vec<CtorTarget>, target: CtorTarget) {
+    if !out.iter().any(|existing| {
+        existing.type_name == target.type_name && existing.ctor_index == target.ctor_index
+    }) {
+        out.push(target);
+    }
+}
+
+fn format_ctor_target(target: &CtorTarget, schemas: &SchemaEnv) -> String {
+    let info = &schemas.asdl.layout.types[&target.type_name];
+    match target.ctor_index {
+        Some(idx) => format!("{}::{}", target.type_name, info.constructors[idx].name),
+        None => target.type_name.clone(),
+    }
+}
+
+fn emit_ambiguous_produces_ctor(
+    name: &str,
+    span: Span,
+    candidates: &[CtorTarget],
+    schemas: &SchemaEnv,
+    diags: &mut DiagCollector,
+) {
+    let mut labels: Vec<String> = candidates
+        .iter()
+        .map(|target| format_ctor_target(target, schemas))
+        .collect();
+    labels.sort();
+    let diag = diags.error(
+        "dbt_lower::E143",
+        span,
+        format!("constructor `{name}` is ambiguous in `#[produces(...)]`"),
+        "ambiguous constructor",
+    );
+    diag.with_help(format!("qualify with type name: {}", labels.join(", ")));
 }
 
 fn resolve_params(

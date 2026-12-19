@@ -1,0 +1,18 @@
+---
+source: crates/dbt-lower/tests/footprint.rs
+expression: render_diag(err)
+---
+  × failed to check `produces_wildcard_product.lower` (1 error)
+
+Error: dbt_lower::E143
+
+  × `object_name::*(...)` requires an ASDL sum type, but `object_name` is a
+  │ product type
+   ╭─[produces_wildcard_product.lower:2:16]
+ 1 │ lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
+ 2 │     #[produces(object_name::*(path))]
+   ·                ──────────┬─────────
+   ·                          ╰── product type
+ 3 │     entry extern rule object_name(c) -> object_name;
+   ╰────
+  help: write `object_name(...)` instead

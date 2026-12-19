@@ -24,7 +24,28 @@ decl
     ;
 
 produces_attr
-    : HASH LBRACKET PRODUCES LPAREN first=ident (COMMA rest+=ident)* COMMA? RPAREN RBRACKET
+    : HASH LBRACKET PRODUCES LPAREN items=produces_item_list? RPAREN RBRACKET
+    ;
+
+produces_item_list
+    : first=produces_item (COMMA rest+=produces_item)* COMMA?
+    ;
+
+produces_item
+    : type_name=ident COLON_COLON STAR LPAREN fields=produces_field_list RPAREN
+      #ProducesWildcardFields
+    | type_name=ident COLON_COLON ctor=ident fields=produces_fields?
+      #ProducesQualifiedCtor
+    | name=ident fields=produces_fields?
+      #ProducesUnqualifiedCtor
+    ;
+
+produces_fields
+    : LPAREN list=produces_field_list? RPAREN
+    ;
+
+produces_field_list
+    : first=ident (COMMA rest+=ident)* COMMA?
     ;
 
 rule_mod
@@ -398,6 +419,7 @@ EQ_EQ       : '==' ;
 BANG_EQ     : '!=' ;
 DOT_DOT     : '..' ;
 QUEST_QUEST : '??' ;
+COLON_COLON : '::' ;
 
 LBRACE      : '{' ;
 RBRACE      : '}' ;

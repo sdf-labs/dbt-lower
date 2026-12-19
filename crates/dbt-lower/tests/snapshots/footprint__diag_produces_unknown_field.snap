@@ -1,0 +1,18 @@
+---
+source: crates/dbt-lower/tests/footprint.rs
+expression: render_diag(err)
+---
+  × failed to check `produces_unknown_field.lower` (1 error)
+
+Error: dbt_lower::E143
+
+  × unknown field `bogus_field` on `stmt::CreateTable` in `#[produces(...)]`
+   ╭─[produces_unknown_field.lower:2:16]
+ 1 │ lowering MiniSql from "MiniSqlParser.g4" to MiniSql in "mini_sql.asdl" {
+ 2 │     #[produces(stmt::CreateTable(name, bogus_field))]
+   ·                ──────────────────┬─────────────────
+   ·                                  ╰── unknown field
+ 3 │     entry extern rule stmt(c) -> stmt;
+   ╰────
+  help: available fields: name, replace, temporary, if_not_exists, columns,
+        constraints, tag_name, tag_num

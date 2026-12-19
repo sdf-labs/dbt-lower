@@ -3,12 +3,16 @@ lowering SnowflakeSketch from "SnowflakeSketchParser.g4" to SnowflakeSketch in "
     extern fn unquote_ident(tok: token) -> identifier;
     extern fn parse_i32(tok: token) -> Result<int>;
 
-    // Narrowed type escape hatch. Nested data_type fields reuse the same subset.
-    #[produces(Varchar, Struct)]
+    // Shallow multi-type and field-precise escape hatch: excludes foreign `low_cardinality`.
+    #[produces(
+        Varchar(nullable, precision),
+        Struct(nullable, fields),
+        struct_field(name, t),
+    )]
     extern fn dispatch_type(tok: token) -> Result<data_type>;
 
     // Narrowed statement escape hatch. QueryStmt stays out of the footprint.
-    #[produces(CreateTable)]
+    #[produces(CreateTable(name, replace))]
     entry extern rule stmt(c) -> stmt;
 
     default rule id_ -> identifier {

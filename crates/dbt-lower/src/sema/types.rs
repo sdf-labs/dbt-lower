@@ -333,11 +333,30 @@ pub struct BoundSlot {
     pub capture: SlotCapture,
 }
 
-/// Resolved constructor subset declared by `#[produces(...)]`.
+/// One resolved shallow entry inside `#[produces(...)]`.
+#[derive(Clone, Debug)]
+pub enum ProducesItemSpec {
+    /// Marks `target` inhabited with either all non-`span` fields (`None`) or an explicit field subset (`Some`).
+    Ctor {
+        /// Resolved ASDL product or sum constructor.
+        target: CtorTarget,
+        /// Explicit populated field subset, or `None` for all non-`span` fields.
+        fields: Option<BTreeSet<String>>,
+    },
+    /// Marks no new constructors inhabited and adds `fields` to already-inhabited variants of sum `type_name`.
+    WildcardFields {
+        /// ASDL sum type name.
+        type_name: String,
+        /// Populated fields to apply across inhabited variants.
+        fields: BTreeSet<String>,
+    },
+}
+
+/// Resolved shallow contract declared by `#[produces(...)]`.
 #[derive(Clone, Debug)]
 pub struct ProducesSpec {
-    /// Resolved ASDL sum constructors that the escape hatch can construct.
-    pub targets: Vec<CtorTarget>,
+    /// Resolved shallow entries that the escape hatch can construct or mutate.
+    pub items: Vec<ProducesItemSpec>,
     /// Source span of the `#[produces(...)]` attribute.
     pub span: Span,
 }

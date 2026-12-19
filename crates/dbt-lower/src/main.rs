@@ -11,7 +11,7 @@ fn usage() {
     eprintln!("  dbt-lower check <spec.lower>");
     eprintln!("  dbt-lower footprint <spec.lower>");
     eprintln!(
-        "  dbt-lower generate <spec.lower> <out.rs> [--parser-mod <path>] [--asdl-mod <path>]"
+        "  dbt-lower generate <spec.lower> <out.rs> [--parser-mod <path>] [--asdl-mod <path>] [--footprint-file <out.json>]"
     );
 }
 
@@ -54,8 +54,11 @@ fn main() -> ExitCode {
             }
         },
         "footprint" if args.len() == 2 => match dbt_lower::Config::new(path).footprint() {
-            Ok(footprint) => {
-                println!("{}", footprint.to_json_pretty());
+            Ok(out) => {
+                for w in out.warnings {
+                    eprintln!("{:?}", Report::new(w));
+                }
+                println!("{}", out.footprint.to_json_pretty());
                 ExitCode::SUCCESS
             }
             Err(err) => {
@@ -74,6 +77,10 @@ fn main() -> ExitCode {
                     }
                     "--asdl-mod" if i + 1 < args.len() => {
                         cfg = cfg.asdl_mod(&args[i + 1]);
+                        i += 2;
+                    }
+                    "--footprint-file" if i + 1 < args.len() => {
+                        cfg = cfg.footprint_file(&args[i + 1]);
                         i += 2;
                     }
                     _ => {

@@ -6,13 +6,13 @@ use std::fmt;
 use dbt_asdl::codegen::rust::InfoKind;
 use dbt_asdl::schema::Field;
 use serde::ser::SerializeMap;
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::exhaustiveness::compute_reachable;
 use crate::schemas::{CtorTarget, SchemaEnv};
 use crate::sema::types::{
-    Coercion, ExternFnId, ProducesSpec, Ty, TypedExpr, TypedExprKind, TypedLocalFn, TypedRule,
-    TypedRuleKind, TypedSpec,
+    Coercion, ExternFnId, ProducesItemSpec, ProducesSpec, Ty, TypedExpr, TypedExprKind,
+    TypedLocalFn, TypedRule, TypedRuleKind, TypedSpec,
 };
 
 /// Stable identifier for one ASDL constructor in an [`AsdlFootprint`].
@@ -88,8 +88,36 @@ impl Serialize for CtorId {
     }
 }
 
+impl<'de> Deserialize<'de> for CtorId {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct CtorIdVisitor;
+
+        impl serde::de::Visitor<'_> for CtorIdVisitor {
+            type Value = CtorId;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("an ASDL constructor identifier (`type` or `type::Ctor`)")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                CtorId::parse(value).ok_or_else(|| {
+                    E::custom(format!("invalid ASDL constructor identifier `{value}`"))
+                })
+            }
+        }
+
+        deserializer.deserialize_str(CtorIdVisitor)
+    }
+}
+
 /// Static summary of the ASDL constructors and fields that a `.lower` spec can produce.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize)]
 pub struct AsdlFootprint {
     /// Target ASDL module name.
     pub asdl_module: String,
@@ -144,6 +172,12 @@ impl AsdlFootprint {
     pub fn to_json_pretty(&self) -> String {
         serde_json::to_string_pretty(self).expect("footprint JSON serialization")
     }
+
+    /// Deserializes a footprint from JSON produced by [`AsdlFootprint::to_json`] or
+    /// [`AsdlFootprint::to_json_pretty`].
+    pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(json)
+    }
 }
 
 impl Serialize for AsdlFootprint {
@@ -178,6 +212,7 @@ struct FootprintBuilder<'a> {
     inhabited_ctors: BTreeSet<CtorId>,
     populated_fields: BTreeMap<CtorId, BTreeSet<String>>,
     sum_attr_fields: BTreeMap<String, BTreeSet<String>>,
+    wildcard_fields: BTreeMap<String, BTreeSet<String>>,
     visited_extern_fns: HashSet<ExternFnId>,
 }
 
@@ -189,6 +224,7 @@ impl<'a> FootprintBuilder<'a> {
             inhabited_ctors: BTreeSet::new(),
             populated_fields: BTreeMap::new(),
             sum_attr_fields: BTreeMap::new(),
+            wildcard_fields: BTreeMap::new(),
             visited_extern_fns: HashSet::new(),
         }
     }
@@ -220,6 +256,41 @@ impl<'a> FootprintBuilder<'a> {
                     for attr in &attrs {
                         entry.insert(attr.clone());
                     }
+                }
+            }
+        }
+        for (type_name, field_names) in std::mem::take(&mut self.wildcard_fields) {
+            let Some(info) = self.schemas.asdl.type_info(&type_name) else {
+                continue;
+            };
+            for ctor in &inhabited {
+                if ctor.type_name != type_name {
+                    continue;
+                }
+                let Some(ctor_name) = ctor.ctor_name.as_deref() else {
+                    continue;
+                };
+                let Some(ctor_index) = info.constructors.iter().position(|c| c.name == ctor_name)
+                else {
+                    continue;
+                };
+                let target = CtorTarget {
+                    type_name: type_name.clone(),
+                    ctor_index: Some(ctor_index),
+                };
+                let all_fields = self.schemas.asdl.fields_of(&target);
+                let entry = self.populated_fields.entry(ctor.clone()).or_default();
+                for fname in &field_names {
+                    let Some(field) = all_fields
+                        .iter()
+                        .find(|field| field.name.as_deref() == Some(fname.as_str()))
+                    else {
+                        continue;
+                    };
+                    if is_span_metadata_field(field, self.schemas) {
+                        continue;
+                    }
+                    entry.insert(fname.clone());
                 }
             }
         }
@@ -264,18 +335,69 @@ impl<'a> FootprintBuilder<'a> {
     }
 
     fn apply_extern_return(&mut self, ret_ty: &Ty, produces: Option<&ProducesSpec>) {
+        if let Some(spec) = produces {
+            for item in &spec.items {
+                match item {
+                    ProducesItemSpec::Ctor { target, fields } => {
+                        self.mark_ctor_shallow(target, fields.as_ref());
+                    }
+                    ProducesItemSpec::WildcardFields { type_name, fields } => {
+                        let entry = self.wildcard_fields.entry(type_name.clone()).or_default();
+                        for fname in fields {
+                            entry.insert(fname.clone());
+                        }
+                    }
+                }
+            }
+            return;
+        }
         let mut asdl_types = BTreeSet::new();
         ret_ty.collect_asdl_type_names(&mut asdl_types);
         if asdl_types.is_empty() {
             return;
         }
-        let narrowed = produces.and_then(|spec| {
-            let first = spec.targets.first()?;
-            Some((first.type_name.as_str(), spec.targets.as_slice()))
-        });
         let mut visited = HashSet::new();
         for type_name in &asdl_types {
-            self.mark_asdl_closure(type_name, narrowed, &mut visited);
+            self.mark_asdl_closure(type_name, &mut visited);
+        }
+    }
+
+    fn mark_ctor_shallow(&mut self, target: &CtorTarget, fields: Option<&BTreeSet<String>>) {
+        let schemas = self.schemas;
+        let ctor = ctor_id(target, schemas);
+        self.inhabited_ctors.insert(ctor.clone());
+        let all_fields = schemas.asdl.fields_of(target);
+        match fields {
+            None => {
+                for field in &all_fields {
+                    if is_span_metadata_field(field, schemas) {
+                        continue;
+                    }
+                    if let Some(name) = field.name.as_deref() {
+                        self.populated_fields
+                            .entry(ctor.clone())
+                            .or_default()
+                            .insert(name.to_owned());
+                    }
+                }
+            }
+            Some(selected) => {
+                for fname in selected {
+                    let Some(field) = all_fields
+                        .iter()
+                        .find(|field| field.name.as_deref() == Some(fname.as_str()))
+                    else {
+                        continue;
+                    };
+                    if is_span_metadata_field(field, schemas) {
+                        continue;
+                    }
+                    self.populated_fields
+                        .entry(ctor.clone())
+                        .or_default()
+                        .insert(fname.clone());
+                }
+            }
         }
     }
 
@@ -284,25 +406,12 @@ impl<'a> FootprintBuilder<'a> {
         ty.collect_asdl_type_names(&mut asdl_types);
         let mut visited = HashSet::new();
         for type_name in &asdl_types {
-            self.mark_asdl_closure(type_name, None, &mut visited);
+            self.mark_asdl_closure(type_name, &mut visited);
         }
     }
 
-    fn mark_asdl_closure(
-        &mut self,
-        type_name: &str,
-        narrowed: Option<(&str, &[CtorTarget])>,
-        visited: &mut HashSet<String>,
-    ) {
+    fn mark_asdl_closure(&mut self, type_name: &str, visited: &mut HashSet<String>) {
         if !visited.insert(type_name.to_owned()) {
-            return;
-        }
-        if let Some((narrowed_type, targets)) = narrowed
-            && narrowed_type == type_name
-        {
-            for target in targets {
-                self.mark_ctor_full(target, narrowed, visited);
-            }
             return;
         }
         let schemas = self.schemas;
@@ -322,16 +431,11 @@ impl<'a> FootprintBuilder<'a> {
                 .collect(),
         };
         for target in &targets {
-            self.mark_ctor_full(target, narrowed, visited);
+            self.mark_ctor_full(target, visited);
         }
     }
 
-    fn mark_ctor_full(
-        &mut self,
-        target: &CtorTarget,
-        narrowed: Option<(&str, &[CtorTarget])>,
-        visited: &mut HashSet<String>,
-    ) {
+    fn mark_ctor_full(&mut self, target: &CtorTarget, visited: &mut HashSet<String>) {
         let schemas = self.schemas;
         let ctor = ctor_id(target, schemas);
         self.inhabited_ctors.insert(ctor.clone());
@@ -347,7 +451,7 @@ impl<'a> FootprintBuilder<'a> {
                     .insert(name.to_owned());
             }
             if schemas.asdl.type_info(&field.ty).is_some() {
-                self.mark_asdl_closure(&field.ty, narrowed, visited);
+                self.mark_asdl_closure(&field.ty, visited);
             }
         }
     }

@@ -88,8 +88,39 @@ lowering Lowering from "Lowering.g4" to Lowering in "../schema/lowering.asdl" {
         Param { name, ty };
 
     rule produces_attr(
-        HASH LBRACKET PRODUCES LPAREN first=ident (COMMA rest+=ident)* _=COMMA? RPAREN RBRACKET
-    ) -> produces_attr = ProducesAttr { ctors: [first] ++ rest };
+        HASH LBRACKET PRODUCES LPAREN items=produces_item_list? RPAREN RBRACKET
+    ) -> produces_attr = ProducesAttr { items: items ?? [] };
+
+    rule produces_item_list(
+        first=produces_item (COMMA rest+=produces_item)* _=COMMA?
+    ) -> produces_item* = [first] ++ rest;
+
+    rule produces_item -> produces_item {
+        #ProducesWildcardFields(
+            type_name=ident COLON_COLON STAR LPAREN fields=produces_field_list RPAREN
+        ) => ProducesWildcardFields { type_name, fields },
+        #ProducesQualifiedCtor(
+            type_name=ident COLON_COLON ctor=ident fields=produces_fields?
+        ) => ProducesCtor {
+            type_name: Some(type_name),
+            name: ctor,
+            has_fields: fields.is_some(),
+            fields: fields ?? [],
+        },
+        #ProducesUnqualifiedCtor(
+            name=ident fields=produces_fields?
+        ) => ProducesCtor {
+            type_name: None,
+            name,
+            has_fields: fields.is_some(),
+            fields: fields ?? [],
+        },
+    }
+
+    rule produces_fields(LPAREN list=produces_field_list? RPAREN) -> identifier* =
+        list ?? [];
+    rule produces_field_list(first=ident (COMMA rest+=ident)* _=COMMA?) -> identifier* =
+        [first] ++ rest;
 
     rule rule_tail -> (type_ref, rule_body) {
         #InlineRuleTail(LPAREN pat=ebnf_seq? RPAREN ARROW ret=type_ref EQ body=expr SEMI) =>
