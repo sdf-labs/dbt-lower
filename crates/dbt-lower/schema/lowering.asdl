@@ -12,11 +12,13 @@ module Lowering
           decl* decls,
           span span)
 
-  decl = ExternFn(identifier name, param* params, type_ref ret)
+  decl = ExternFn(identifier name, param* params, type_ref ret,
+                  produces_attr? produces)
        | LocalFn(identifier name, param* params, type_ref ret, expr body)
        | ExternRule(bool is_entry, bool is_default,
                     identifier name, identifier ctx_param,
-                    param* params, type_ref ret)
+                    param* params, type_ref ret,
+                    produces_attr? produces)
        | UnwrapRule(bool is_entry, bool is_default,
                     identifier* rules, type_ref ret)
        | Rule(bool is_entry, bool is_default,
@@ -28,6 +30,8 @@ module Lowering
        attributes (span span)
 
   param = (identifier name, type_ref ty, span span)
+
+  produces_attr = (identifier* ctors, span span)
 
   rule_body = Inline(ebnf_elem* pattern, expr body)
             | Arms(rule_arm* arms)

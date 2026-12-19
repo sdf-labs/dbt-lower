@@ -10,17 +10,21 @@ spec
     ;
 
 decl
-    : EXTERN FN name=ident LPAREN param_list? RPAREN ARROW ret=type_ref SEMI
+    : pa=produces_attr? EXTERN FN name=ident LPAREN param_list? RPAREN ARROW ret=type_ref SEMI
       #ExternFnDecl
     | FN name=ident LPAREN param_list? RPAREN ARROW ret=type_ref EQ body=expr SEMI
       #LocalFnDecl
-    | rule_mod* EXTERN RULE name=ident LPAREN ctx_param=ident (COMMA param)* COMMA? RPAREN
+    | pa=produces_attr? rule_mod* EXTERN RULE name=ident LPAREN ctx_param=ident (COMMA param)* COMMA? RPAREN
       ARROW ret=type_ref SEMI
       #ExternRuleDecl
     | rule_mod* UNWRAP RULE target=unwrap_target ARROW ret=type_ref SEMI
       #UnwrapRuleDecl
     | rule_mod* RULE target=unwrap_target rule_params? rule_tail
       #RuleDecl
+    ;
+
+produces_attr
+    : HASH LBRACKET PRODUCES LPAREN first=ident (COMMA rest+=ident)* COMMA? RPAREN RBRACKET
     ;
 
 rule_mod
@@ -352,6 +356,7 @@ expr_ident
     | SOME
     | RESULT
     | SPAN_KW
+    | PRODUCES
     ;
 
 // ============================================================================
@@ -381,6 +386,7 @@ MATCHES     : 'matches' ;
 SOME        : 'Some' ;
 RESULT      : 'Result' ;
 SPAN_KW     : 'span' ;
+PRODUCES    : 'produces' ;
 
 ARROW       : '->' ;
 FAT_ARROW   : '=>' ;

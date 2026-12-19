@@ -8,6 +8,7 @@ use miette::NamedSource;
 use crate::diag::{CompileError, CompilerDiagnostic, DiagCollector, ParseError};
 use crate::emit_rust::{EmitOptions, emit_rust};
 use crate::exhaustiveness;
+use crate::footprint::{AsdlFootprint, extract_footprint};
 use crate::frontend;
 use crate::ir::build_ir;
 use crate::projection::ProjectedCst;
@@ -194,6 +195,20 @@ impl Config {
         Ok(out)
     }
 
+    /// Parses and checks the specification and returns its static ASDL output footprint.
+    pub fn footprint(&self) -> Result<AsdlFootprint, CompileError> {
+        let (source_name, src, base_dir) = self.read_spec_file()?;
+        let checked = check_inner(
+            &source_name,
+            &src,
+            &base_dir,
+            self.grammar_path.as_deref(),
+            self.asdl_path.as_deref(),
+            &self.library_dirs,
+        )?;
+        Ok(extract_footprint(&checked.typed, &checked.schemas))
+    }
+
     fn read_spec_file(&self) -> Result<(String, String, PathBuf), CompileError> {
         let display = self.spec_path.file_name().map_or_else(
             || self.spec_path.display().to_string(),
@@ -252,15 +267,33 @@ pub fn check_str(
     })
 }
 
-fn compile_str_inner(
+/// Extracts the static ASDL output footprint of an in-memory `.lower` specification.
+pub fn footprint_str(
+    source_name: impl Into<String>,
+    src: &str,
+    base_dir: &Path,
+) -> Result<AsdlFootprint, CompileError> {
+    let source_name = source_name.into();
+    let checked = check_inner(&source_name, src, base_dir, None, None, &[])?;
+    Ok(extract_footprint(&checked.typed, &checked.schemas))
+}
+
+struct CheckedSpec {
+    typed: sema::types::TypedSpec,
+    schemas: SchemaEnv,
+    projected: ProjectedCst,
+    warnings: Vec<CompilerDiagnostic>,
+    input_paths: Vec<PathBuf>,
+}
+
+fn check_inner(
     source_name: &str,
     src: &str,
     base_dir: &Path,
     grammar_override: Option<&Path>,
     asdl_override: Option<&Path>,
     library_dirs: &[PathBuf],
-    emit_opts: Option<&EmitOptions>,
-) -> Result<CompileOutput, CompileError> {
+) -> Result<CheckedSpec, CompileError> {
     let spec = frontend::parse_str(source_name, src)?;
     let schemas = SchemaEnv::load_for_spec(
         &spec,
@@ -284,17 +317,42 @@ fn compile_str_inner(
             diagnostics: errors,
         });
     }
+    let input_paths = schemas.input_paths();
+    Ok(CheckedSpec {
+        typed,
+        schemas,
+        projected,
+        warnings,
+        input_paths,
+    })
+}
 
+fn compile_str_inner(
+    source_name: &str,
+    src: &str,
+    base_dir: &Path,
+    grammar_override: Option<&Path>,
+    asdl_override: Option<&Path>,
+    library_dirs: &[PathBuf],
+    emit_opts: Option<&EmitOptions>,
+) -> Result<CompileOutput, CompileError> {
+    let checked = check_inner(
+        source_name,
+        src,
+        base_dir,
+        grammar_override,
+        asdl_override,
+        library_dirs,
+    )?;
     let rust_code = if let Some(opts) = emit_opts {
-        let ir = build_ir(&typed, &schemas, &projected);
-        emit_rust(&ir, &schemas, &projected, opts)?
+        let ir = build_ir(&checked.typed, &checked.schemas, &checked.projected);
+        emit_rust(&ir, &checked.schemas, &checked.projected, opts)?
     } else {
         String::new()
     };
-
     Ok(CompileOutput {
         rust_code,
-        warnings,
-        input_paths: schemas.input_paths(),
+        warnings: checked.warnings,
+        input_paths: checked.input_paths,
     })
 }

@@ -34,7 +34,7 @@ pub fn check(
     }
 }
 
-fn compute_reachable(typed: &TypedSpec) -> (Vec<RuleId>, Vec<LocalFnId>) {
+pub(crate) fn compute_reachable(typed: &TypedSpec) -> (Vec<RuleId>, Vec<LocalFnId>) {
     let mut visited_rules = HashSet::new();
     let mut visited_fns = HashSet::new();
     let mut rule_order = Vec::new();

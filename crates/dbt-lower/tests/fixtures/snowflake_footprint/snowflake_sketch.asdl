@@ -1,0 +1,28 @@
+-- snowflake_sketch.asdl -- Compact Snowflake-style fixture for footprint snapshots.
+
+module SnowflakeSketch
+{
+  span = (int start, int end)
+
+  data_type = Varchar(int? precision)
+            | Number(int precision, int scale)
+            | Struct(struct_field* fields)
+            | Boolean
+            attributes (
+              bool nullable,
+              bool? low_cardinality,
+              span span
+            )
+
+  struct_field = (identifier name, data_type t)
+                 attributes (span span)
+
+  expr = Ident(identifier name)
+       | Literal(int value)
+       | Cast(expr e, data_type to)
+       attributes (span span)
+
+  stmt = QueryStmt(expr body)
+       | CreateTable(identifier name, bool replace)
+       attributes (span span)
+}

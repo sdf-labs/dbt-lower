@@ -8,11 +8,12 @@ Error:
   × syntax error: mismatched input '}' expecting {'lowering', 'from', 'to',
   │ 'in', 'extern', 'fn', 'rule', 'entry', 'default', 'unwrap', 'token_map',
   │ 'lower', 'match', 'if', 'true', 'false', 'unsupported', 'matches', 'Some',
-  │ 'Result', 'span', '{', '(', '[', '|', '@', '!', STRING, INT, ID}
+  │ 'Result', 'span', 'produces', '{', '(', '[', '|', '@', '!', STRING, INT,
+  │ ID}
    ╭─[bad_arm.lower:4:5]
  3 │         a=expr =>
  4 │     }
    ·     ┬
-   ·     ╰── mismatched input '}' expecting {'lowering', 'from', 'to', 'in', 'extern', 'fn', 'rule', 'entry', 'default', 'unwrap', 'token_map', 'lower', 'match', 'if', 'true', 'false', 'unsupported', 'matches', 'Some', 'Result', 'span', '{', '(', '[', '|', '@', '!', STRING, INT, ID}
+   ·     ╰── mismatched input '}' expecting {'lowering', 'from', 'to', 'in', 'extern', 'fn', 'rule', 'entry', 'default', 'unwrap', 'token_map', 'lower', 'match', 'if', 'true', 'false', 'unsupported', 'matches', 'Some', 'Result', 'span', 'produces', '{', '(', '[', '|', '@', '!', STRING, INT, ID}
  5 │ }
    ╰────

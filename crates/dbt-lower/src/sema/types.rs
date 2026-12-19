@@ -1,6 +1,6 @@
 //! Typed semantic representations for `dbt-lower`.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 
 use crate::ast::{BinOp, Span, UnaryOp};
@@ -140,6 +140,39 @@ impl Ty {
             Self::Option(inner) | Self::List(inner) => inner.contains_any_never(),
             Self::Tuple(elems) => elems.iter().any(Self::contains_any_never),
             _ => false,
+        }
+    }
+
+    /// Returns `true` when `Ty::Error` appears anywhere inside this type.
+    #[must_use]
+    pub fn contains_error(&self) -> bool {
+        match self {
+            Self::Error => true,
+            Self::Option(inner) | Self::List(inner) => inner.contains_error(),
+            Self::Tuple(elems) => elems.iter().any(Self::contains_error),
+            _ => false,
+        }
+    }
+
+    /// Collects the ASDL type names referenced by this type expression.
+    pub fn collect_asdl_type_names(&self, out: &mut BTreeSet<String>) {
+        match self {
+            Self::Asdl(name) => {
+                out.insert(name.clone());
+            }
+            Self::Option(inner) | Self::List(inner) => inner.collect_asdl_type_names(out),
+            Self::Tuple(elems) => {
+                for elem in elems {
+                    elem.collect_asdl_type_names(out);
+                }
+            }
+            Self::Builtin(_)
+            | Self::Token
+            | Self::TokenSet(_)
+            | Self::CstRule(_)
+            | Self::Unit
+            | Self::Never
+            | Self::Error => {}
         }
     }
 }
@@ -300,6 +333,15 @@ pub struct BoundSlot {
     pub capture: SlotCapture,
 }
 
+/// Resolved constructor subset declared by `#[produces(...)]`.
+#[derive(Clone, Debug)]
+pub struct ProducesSpec {
+    /// Resolved ASDL sum constructors that the escape hatch can construct.
+    pub targets: Vec<CtorTarget>,
+    /// Source span of the `#[produces(...)]` attribute.
+    pub span: Span,
+}
+
 /// Declared `extern fn` signature.
 #[derive(Clone, Debug)]
 pub struct TypedExternFn {
@@ -313,6 +355,8 @@ pub struct TypedExternFn {
     pub ret_ty: Ty,
     /// Whether the `extern fn` returns `Result<T, Self::Error>`.
     pub fallible: bool,
+    /// Optional resolved `#[produces(...)]` constructor subset.
+    pub produces: Option<ProducesSpec>,
     /// Declaration span.
     pub span: Span,
 }
@@ -353,6 +397,8 @@ pub enum TypedRuleKind {
         ctx_param: String,
         /// Whether the declared return type is `Result<T>`.
         declared_fallible: bool,
+        /// Optional resolved `#[produces(...)]` constructor subset.
+        produces: Option<ProducesSpec>,
     },
     /// `unwrap rule R -> T;`
     Unwrap {

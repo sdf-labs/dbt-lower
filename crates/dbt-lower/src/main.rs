@@ -9,6 +9,7 @@ fn usage() {
     eprintln!("  dbt-lower parse <spec.lower>");
     eprintln!("  dbt-lower dump-ast <spec.lower>");
     eprintln!("  dbt-lower check <spec.lower>");
+    eprintln!("  dbt-lower footprint <spec.lower>");
     eprintln!(
         "  dbt-lower generate <spec.lower> <out.rs> [--parser-mod <path>] [--asdl-mod <path>]"
     );
@@ -45,6 +46,16 @@ fn main() -> ExitCode {
                     eprintln!("{:?}", Report::new(w));
                 }
                 println!("checked `{path}` cleanly");
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("{:?}", Report::new(err));
+                ExitCode::FAILURE
+            }
+        },
+        "footprint" if args.len() == 2 => match dbt_lower::Config::new(path).footprint() {
+            Ok(footprint) => {
+                println!("{}", footprint.to_json_pretty());
                 ExitCode::SUCCESS
             }
             Err(err) => {
